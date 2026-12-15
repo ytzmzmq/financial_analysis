@@ -1,5 +1,9 @@
 name: 医药板块每日监控 + 推送
 
+concurrency:
+  group: financial-analysis-evidence-write
+  cancel-in-progress: false
+
 on:
   schedule:
     - cron: '45 6 * * 1-5'
@@ -19,10 +23,16 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.fresh.outputs.run }}
+      medical_run: ${{ steps.fresh.outputs.medical_run }}
+      agri_run: ${{ steps.fresh.outputs.agri_run }}
+      medical_target: ${{ steps.fresh.outputs.medical_target }}
+      agri_target: ${{ steps.fresh.outputs.agri_target }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
       - name: 预检 · 当日信号是否已生成
         id: fresh
+        env:
+          FORCE_RUN: ${{ github.event.inputs.force }}
         run: python scripts/should_run_today.py
 
   daily-check:
@@ -32,7 +42,7 @@ jobs:
     # 只有显式 force=true 才无视预检（用于人工排查）。
     # 准点那次成功 → 晚间兜底跳过（不重复微信推送、不用收盘价覆盖尾盘信号）；
     # 准点那次取数失败未落库 → 晚间兜底自动重试（自愈）。
-    if: needs.preflight.outputs.run == 'true' || github.event.inputs.force == 'true'
+    if: needs.preflight.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 权限下沉到 job 级：仅本 job 需要提交生成物与创建 issue（安全扫描整改）
@@ -57,8 +67,33 @@ jobs:
           python -c "from src.models.rule_registry import evaluate_signal, ACTIVE_MODEL_VERSION; print(f'Version: {ACTIVE_MODEL_VERSION}')"
           python -c "from app.tracker import _compute, _load_data; print('Tracker OK')"
 
+      - name: Offline regression tests
+        # 数据完整性回归不需要联网；这里失败就不进入真实监控/推送。
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
+          python scripts/verify_ci_fix.py
+
+      - name: Initialize per-market results
+        # 未轮到的市场标 skipped；本次应跑但尚未产出结果的市场先标 unknown，
+        # 只有解析器真正读到结果后才覆盖它，避免早退/缺输出被误当成已完成。
+        env:
+          MEDICAL_RUN: ${{ needs.preflight.outputs.medical_run }}
+          AGRI_RUN: ${{ needs.preflight.outputs.agri_run }}
+        run: |
+          if [ "$MEDICAL_RUN" = "true" ]; then
+            printf 'alert=unknown\nscore=0\nsummary=本次应运行但尚无结果\n' > alert_result.txt
+          else
+            printf 'alert=skipped\nscore=0\nsummary=已有目标日信号，本次未运行\n' > alert_result.txt
+          fi
+          if [ "$AGRI_RUN" = "true" ]; then
+            printf 'alert=unknown\nscore=0\nsummary=本次应运行但尚无结果\n' > alert_result_agri.txt
+          else
+            printf 'alert=skipped\nscore=0\nsummary=已有目标日信号，本次未运行\n' > alert_result_agri.txt
+          fi
+
       - name: Run monitor
         id: monitor
+        if: needs.preflight.outputs.medical_run == 'true'
         # 医药侧不注入 PUSH_KEY：其独立推送被抑制，微信由下方合并推送统一发出（每天 1 条）
         run: |
           timeout 900 python app/notify.py 2>&1 | tee output.txt || true
@@ -69,12 +104,14 @@ jobs:
         run: cat alert_result.txt >> $GITHUB_OUTPUT
 
       - name: Generate dashboard
+        if: needs.preflight.outputs.medical_run == 'true'
         timeout-minutes: 5
         run: timeout 300 python app/dashboard.py || true
 
       # ── 农业板块子项目（共享同一次运行与推送；医药代码零改动） ──
       - name: Run agri monitor
         id: agri
+        if: needs.preflight.outputs.agri_run == 'true'
         run: |
           pip install -r agriculture/requirements.txt
           timeout 900 python agriculture/app/tracker_agri.py 2>&1 | tee output_agri.txt || true
@@ -85,22 +122,31 @@ jobs:
         run: cat alert_result_agri.txt >> $GITHUB_OUTPUT
 
       - name: Combined WeChat push（医药+农业 每天一条）
+        if: needs.preflight.outputs.medical_run == 'true' || needs.preflight.outputs.agri_run == 'true'
         env:
           PUSH_KEY: ${{ secrets.PUSH_KEY }}
           PUSHDEER_KEY: ${{ secrets.PUSHDEER_KEY }}
+          INCLUDE_MEDICAL: ${{ needs.preflight.outputs.medical_run }}
+          INCLUDE_AGRI: ${{ needs.preflight.outputs.agri_run }}
         run: python agriculture/app/notify_combined.py || true
 
       - name: Generate agri dashboard
+        if: needs.preflight.outputs.agri_run == 'true'
         timeout-minutes: 5
         run: timeout 300 python agriculture/app/dashboard_agri.py || true
 
       - name: Commit
+        id: commit_save
         timeout-minutes: 2
         run: |
+          echo "push_failed=false" >> "$GITHUB_OUTPUT"
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
-          # -f 必需：这些路径在 .gitignore 中，普通 add 会静默跳过
-          git add -f dashboard.html data/processed/signals.db dashboard_agri.html agriculture/data/processed/signals.db 2>/dev/null || true
+          # -f 必需：这些路径在 .gitignore 中，普通 add 会静默跳过。
+          # 按市场运行后某个看板可能没生成，逐个添加，避免一个缺失路径导致整条 add 失败。
+          for f in dashboard.html data/processed/signals.db dashboard_agri.html agriculture/data/processed/signals.db; do
+            if [ -e "$f" ]; then git add -f -- "$f"; fi
+          done
           # 农业数据缓存一并入库：Actions 无本地缓存，单数据源故障时可回退到昨日缓存
           git add -f agriculture/data/raw/cache/*.csv 2>/dev/null || true
           if git diff --staged --quiet; then
@@ -115,6 +161,7 @@ jobs:
             sleep 10
             if ! git push; then
               echo "::error::git push 两次失败——当日信号未推送回仓库，请检查 Actions 凭据/网络（次日凌晨的 schedule 兜底会尝试自动回补）"
+              echo "push_failed=true" >> "$GITHUB_OUTPUT"
             fi
           fi
 
@@ -194,17 +241,44 @@ jobs:
           git diff --staged --quiet || git commit -q -m "pages: $(date +%Y-%m-%d)"
           git push -q -u origin gh-pages || git push -q -f origin gh-pages || echo "pages push skipped"
 
-      # 数据健康标注：让「没取到数据」在 Actions 页面上可见（不使运行失败，
-      # 以免每天红叉造成告警疲劳；真正的失败上报走提交信息 + 微信 ⚠️ 数据异常）
+      # 数据健康标注：只评价本次实际运行的市场；skipped 表示该市场已有目标日信号。
       - name: 数据健康标注
         if: always()
         run: |
           M="${{ steps.parsed.outputs.alert }}"
           A="${{ steps.agri_parsed.outputs.alert }}"
           echo "医药=${M:-未产出} 农业=${A:-未产出}"
-          case "$M$A" in
-            *error*|*unknown*)
-              echo "::warning::本次未产出可信信号（医药=${M:-无} 农业=${A:-无}），已按数据异常上报；下一次运行会自动重试" ;;
-            *)
-              echo "::notice::今日信号正常（医药=${M:-无} 农业=${A:-无}）" ;;
-          esac
+          BAD=""
+          for PAIR in "医药:$M" "农业:$A"; do
+            NAME="${PAIR%%:*}"
+            STATE="${PAIR#*:}"
+            if [ "$STATE" != "skipped" ] && { [ -z "$STATE" ] || [ "$STATE" = "error" ] || [ "$STATE" = "unknown" ]; }; then
+              BAD="$BAD $NAME(${STATE:-未产出})"
+            fi
+          done
+          if [ -n "$BAD" ]; then
+            echo "::warning::本次有市场未产出可信信号:$BAD；已按数据异常上报，下一次运行会重试缺失市场"
+          else
+            echo "::notice::本次实际运行市场均已产出可信信号（医药=${M:-无} 农业=${A:-无}；skipped=已有信号未重跑）"
+          fi
+
+      - name: 信号质量闸门
+        if: always()
+        # 仍先完成推送/看板/提交，让故障可见；最后用退出码阻止 Actions 把数据异常显示成绿色成功。
+        run: |
+          M="${{ steps.parsed.outputs.alert }}"
+          A="${{ steps.agri_parsed.outputs.alert }}"
+          FAILED=0
+          for PAIR in "医药:$M" "农业:$A"; do
+            NAME="${PAIR%%:*}"
+            STATE="${PAIR#*:}"
+            if [ "$STATE" != "skipped" ] && { [ -z "$STATE" ] || [ "$STATE" = "error" ] || [ "$STATE" = "unknown" ]; }; then
+              echo "::error::$NAME 未产出可信信号（${STATE:-未产出}）"
+              FAILED=1
+            fi
+          done
+          if [ "${{ steps.commit_save.outputs.push_failed }}" = "true" ]; then
+            echo "::error::生成结果未能推送回仓库；Actions 数据产物不可作为已保存证据"
+            FAILED=1
+          fi
+          exit "$FAILED"

@@ -197,17 +197,18 @@ def run_cli():
     try:
         med = data["sw_medical"].set_index("date")["close"].sort_index()
         med_w = med.resample("W-FRI").last().dropna()
-        latest_date = med_w.index[-1]
-        days_stale = (pd.Timestamp.now() - latest_date).days
+        # 周线 W-FRI 的当前周标签是“未来周五”，不能拿来算数据年龄。
+        latest_actual_date = med.index[-1].normalize()
+        days_stale = (pd.Timestamp.now().normalize() - latest_actual_date).days
         if days_stale > 7:
-            warn_msg = f"数据可能过旧: 最新数据 {latest_date.date()}，距今 {days_stale} 天"
+            warn_msg = f"数据可能过旧: 最新数据 {latest_actual_date.date()}，距今 {days_stale} 天"
             print(f"  [WARNING] {warn_msg}")
             log_error("data_freshness", warn_msg, "warning")
         if len(med_w) < 52:
             warn_msg = f"数据量不足: 仅 {len(med_w)} 周（建议至少 52 周）"
             print(f"  [WARNING] {warn_msg}")
             log_error("data_quality", warn_msg, "warning")
-        print(f"  指数: {len(med_w)}周 ({med_w.index[0].date()} ~ {med_w.index[-1].date()})")
+        print(f"  指数: {len(med_w)}周 ({med.index[0].date()} ~ {latest_actual_date.date()})")
     except Exception as e:
         err_msg = f"数据解析失败: {e}"
         print(f"\n  [ERROR] {err_msg}")

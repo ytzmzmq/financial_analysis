@@ -72,19 +72,45 @@ def _write_cache(name: str, df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _fetch(name: str, fn, max_cache_age_days: int | None = None, **kwargs) -> pd.DataFrame:
-    """在线拉取，失败时回退缓存（CI 网络抖动不应让每日信号中断）。"""
+def _mark_fetch(df: pd.DataFrame, status: str) -> pd.DataFrame:
+    """为本次取数留下可见来源，供实时入口审计（不影响回测的数值口径）。"""
+    last_date = df.index.max() if len(df.index) else None
+    df.attrs["fetch_status"] = status
+    df.attrs["fetch_last_date"] = (
+        pd.Timestamp(last_date).strftime("%Y-%m-%d") if last_date is not None else None
+    )
+    return df
+
+
+def _fetch(
+    name: str,
+    fn,
+    max_cache_age_days: int | None = None,
+    allow_stale_fallback: bool = True,
+    **kwargs,
+) -> pd.DataFrame:
+    """在线拉取；旧缓存回退必须显式允许，并标记为 cache_fallback。
+
+    回测/离线研究默认保留历史行为；实时入口传 ``allow_stale_fallback=False``，
+    在线失败时直接抛错，不再静默把任意旧缓存当成今日数据。
+    """
     if max_cache_age_days is not None:
         cached = _read_cache(name, max_cache_age_days)
         if cached is not None:
-            return cached
+            return _mark_fetch(cached, "cache_fresh")
     try:
         df = fn(**kwargs)
-        return _write_cache(name, df)
-    except Exception:  # noqa: BLE001 — 数据源失败时用任意旧缓存兜底
+        return _mark_fetch(_write_cache(name, df), "online")
+    except Exception as exc:  # noqa: BLE001 — 是否回退由调用方显式决定
         cached = _read_cache(name)
+        if cached is not None and allow_stale_fallback:
+            return _mark_fetch(cached, "cache_fallback")
         if cached is not None:
-            return cached
+            last = pd.Timestamp(cached.index.max()).strftime("%Y-%m-%d")
+            raise RuntimeError(
+                f"{name} 在线拉取失败，拒绝静默使用截至 {last} 的旧缓存: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
         raise
 
 
@@ -212,7 +238,10 @@ def fetch_oni() -> pd.DataFrame:
 
 # ── 汇总装配 ────────────────────────────────────────────────
 
-def load_core_data(use_cache_days: int | None = None) -> dict[str, pd.DataFrame]:
+def load_core_data(
+    use_cache_days: int | None = None,
+    allow_stale_fallback: bool = True,
+) -> dict[str, pd.DataFrame]:
     """拉取全部核心数据并统一到主日历（申万农林牧渔交易日）。
 
     返回 dict:
@@ -226,18 +255,81 @@ def load_core_data(use_cache_days: int | None = None) -> dict[str, pd.DataFrame]
         macro      月度宏观（已按可得日对齐成日频）
         margin     沪市融资余额日线
     """
+    def fetch(name: str, fn, **kwargs) -> pd.DataFrame:
+        return _fetch(
+            name,
+            fn,
+            use_cache_days,
+            allow_stale_fallback=allow_stale_fallback,
+            **kwargs,
+        )
+
     return {
-        "agri": _fetch(f"sw_{SW_AGRI}", fetch_index_sw, use_cache_days),
-        "hs300": _fetch("idx_hs300", fetch_index_daily, use_cache_days, symbol=IDX_HS300),
-        "agri_cs": _fetch("idx_sh000122", fetch_index_daily, use_cache_days, symbol=IDX_AGRI_CS),
-        "hog_week": _fetch("hog_weekly", fetch_hog_weekly, use_cache_days),
-        "hog_fut": _fetch(f"fut_{FUT_HOG}", fetch_futures_main, use_cache_days, symbol=FUT_HOG),
-        "corn": _fetch(f"fut_{FUT_CORN}", fetch_futures_main, use_cache_days, symbol=FUT_CORN),
-        "meal": _fetch(f"fut_{FUT_MEAL}", fetch_futures_main, use_cache_days, symbol=FUT_MEAL),
-        "macro": _fetch("macro_daily", fetch_macro, use_cache_days),
-        "margin": _fetch("margin_sh", fetch_margin_sh, use_cache_days),
-        "rate": _fetch("rate_10y", fetch_rate_10y, use_cache_days),
-        "oni": _fetch("oni", fetch_oni, use_cache_days),
+        "agri": fetch(f"sw_{SW_AGRI}", fetch_index_sw),
+        "hs300": fetch("idx_hs300", fetch_index_daily, symbol=IDX_HS300),
+        "agri_cs": fetch("idx_sh000122", fetch_index_daily, symbol=IDX_AGRI_CS),
+        "hog_week": fetch("hog_weekly", fetch_hog_weekly),
+        "hog_fut": fetch(f"fut_{FUT_HOG}", fetch_futures_main, symbol=FUT_HOG),
+        "corn": fetch(f"fut_{FUT_CORN}", fetch_futures_main, symbol=FUT_CORN),
+        "meal": fetch(f"fut_{FUT_MEAL}", fetch_futures_main, symbol=FUT_MEAL),
+        "macro": fetch("macro_daily", fetch_macro),
+        "margin": fetch("margin_sh", fetch_margin_sh),
+        "rate": fetch("rate_10y", fetch_rate_10y),
+        "oni": fetch("oni", fetch_oni),
+    }
+
+
+def assess_live_freshness(
+    data: dict[str, pd.DataFrame],
+    expected_session,
+) -> dict:
+    """检查实时信号的主序列与参考市场是否覆盖应已完成交易日。
+
+    这里只做数据质量闸门，不改变模型因子、权重或阈值。法定节假日暂无交易日历，
+    可能被保守地判为“尚未更新”；宁可不出信号，也不把旧日数据重标为今日实盘。
+    """
+    expected = pd.Timestamp(expected_session).normalize()
+    primary_dates = []
+    for key in ("agri",):
+        frame = data.get(key)
+        if frame is not None and len(frame.index):
+            primary_dates.append(pd.Timestamp(frame.index.max()).normalize())
+    reference_dates = {}
+    for key in ("hs300", "agri_cs"):
+        frame = data.get(key)
+        if frame is not None and len(frame.index):
+            reference_dates[key] = pd.Timestamp(frame.index.max()).normalize()
+
+    primary_last = max(primary_dates) if primary_dates else None
+    reasons = []
+    if primary_last is None:
+        reasons.append("农业主序列为空")
+    elif primary_last != expected:
+        reasons.append(f"农业主序列截至 {primary_last.date()}，应等于应完成交易日 {expected.date()}")
+    for key, label in (("hs300", "沪深300参考序列"), ("agri_cs", "上证农业参考序列")):
+        reference_last = reference_dates.get(key)
+        if reference_last is None:
+            reasons.append(f"{label}为空")
+        elif reference_last != expected:
+            reasons.append(f"{label}截至 {reference_last.date()}，应等于应完成交易日 {expected.date()}")
+    modes = {
+        key: frame.attrs.get("fetch_status", "unknown")
+        for key, frame in data.items()
+        if hasattr(frame, "attrs")
+    }
+    return {
+        "ok": not reasons,
+        "expected_session": expected.strftime("%Y-%m-%d"),
+        "primary_last_date": primary_last.strftime("%Y-%m-%d") if primary_last is not None else None,
+        "reference_last_date": (
+            min(reference_dates.values()).strftime("%Y-%m-%d")
+            if len(reference_dates) == 2 else None
+        ),
+        "reference_last_dates": {
+            key: value.strftime("%Y-%m-%d") for key, value in reference_dates.items()
+        },
+        "reason": "；".join(reasons) if reasons else "主序列与参考市场均已覆盖应完成交易日",
+        "source_modes": modes,
     }
 
 

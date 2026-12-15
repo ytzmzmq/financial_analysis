@@ -2,7 +2,7 @@
 
 基于 V5.2 四因子分级判定的极端超跌状态检测系统，监控申万医药生物指数(801150)。不是底部预测器，是赔率改善状态识别器。
 
-> 📌 **本仓库还包含农业板块周期监控系统**（`agriculture/` 子目录，V1.2 周期主导架构）：
+> 📌 **本仓库还包含农业板块周期监控系统**（`agriculture/` 子目录，当前为 V1.3 单边 HP 降级监控架构）：
 > 每日 14:45 与医药**同一次运行**，微信**合并为一条推送**（Server酱），自动提交标题形如
 > `[auto] 日期 医药:级别 农业:级别（农业一行快照）`。
 > - 🌐 在线看板（GitHub Pages）：
@@ -11,14 +11,14 @@
 >   [落地页](https://ytzmzmq.github.io/financial_analysis/)
 > - 📖 农业项目报告（原理/内容/使用手册）：[agriculture/REPORT.md](agriculture/REPORT.md)
 > - 农业为 RED/YELLOW 时在滚动日报 issue（标签 `agri-daily`）更新全文，RED 另开警报 issue
+> - ⚠️ **模型口径以审计为准**：2026-10-24 审查发现历史 HP 前视/重叠样本问题，V1.2 回测与“统计显著”说法已作废。当前农业 V1.3 是未验证的降级监控器；医药 V5.2 是未经统计验证的假说探测器，实盘 ARMED 为 0。详见 [模型审计](MODEL_AUDIT_2026-10-24.md)、[裁决备忘录](DECISION_MEMO_2027-04.md)与[数据完整性整改记录](CHANGES_2026-12-15.md)。
 
 ## 快速开始
 
 ```bash
-pip install pandas numpy scipy akshare openpyxl plyer
+pip install -r requirements.txt
 
 python app/tracker.py          # CLI 查看当前信号
-python app/notify.py --test    # 测试桌面通知
 python app/server.py           # 启动实时看板 http://127.0.0.1:8888
 python app/monthly_audit.py    # 生成月度因子审计报告
 ```
@@ -82,3 +82,5 @@ Part A 检验当前四因子(L1/M1/S3/V1)的稳健性。滚动窗口稳定性对
 健康监测层收集多维 Evidence（滚动窗口/触发集中度/A1漂移/频率漂移/uplift衰减），综合评估因子健康状态，输出 Grade（Stable/Regime-dependent/Declining/Unstable）+ Confidence（High/Medium/Low）+ Action（保持/观察/复查/淘汰候选）。最后输出 Version Recommendation（Keep Current / Recommend V5.3 Review），形成从因子监测到版本治理的闭环。当前 S3 最稳定（Stable/High），M1 为 Regime-dependent（暴跌期集中触发是设计意图），V1 为 Declining（衰减比0.13，High Confidence，需下次审计确认），L1 为 Stable 低频。版本升级准入：连续2次审计同一因子 Declining 或任一次 Unstable 方启动 V5.3。
 
 Part B 运行完整的五阶段因子优化流水线（三漏斗筛选），与当前 MODEL_CONFIGS 配置对比。如果有新因子通过筛选或旧因子不再通过，会在报告末尾建议更新 `rule_registry.py` 中的模型配置。Part B 同时筛选 3 个外部因子候选（S4 北向背离、E1 大盘熊市、E2 M2 加速），但这些均未通过历史检验——与现有因子高度共触发或样本不足。跨市场因子（XBI/IBB）和产业链因子（化工/食品/房地产）也已测试排除。报告只生成不自动执行——是否采纳由你决定。
+
+> **审计更正（2026-10-24）**：上段关于“当前因子健康/版本建议”的描述是旧版流程记录，不能替代事后审查。原始周度重叠样本的 iid bootstrap 低估了长期方差，移动块自助后多数结论不再成立；当前实盘证据有限。请以审计报告与冻结期备忘录为准。2026-12-15 又补了实盘数据新鲜度、不可静默覆盖、按市场预检、看板真实日期和月度 Scorecard 落盘修复，详见[本次整改记录](CHANGES_2026-12-15.md)。

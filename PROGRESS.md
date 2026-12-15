@@ -846,3 +846,13 @@ Confidence 评估逻辑：
 - **方案 A 待用户操作**：cron-job.org 14:45（Asia/Shanghai）调 dispatch，与 B 的北京 14:52 错开 7 分钟。
 - **`.gitattributes` 补批处理规则**：仓库历史上把 `.bat` 存成了 LF（本地工作树恰好是 CRLF 才没出事），已加 `*.bat/*.cmd text eol=crlf` 纠正。
 - 验证：`trigger_ci.py --force` 实调 dispatch 返回 204；任务手动 kick 后日志正确输出「北京窗口外，跳过」。
+
+---
+
+## 2026-12-15 数据完整性整改（数据/工程，不改模型参数）
+
+- **现状复核**：线上 Pages 可达、Actions 持续；医药库 82 行至 12-15、ARMED 0；农业库 6505 行但 `is_live=1` 最新只到 12-11。工作流步骤成功与“今日实盘已更新”不等价，系统日志另有重复的 `data_fetch JSONDecodeError`。医药看板显示 12-18 是 `W-FRI` 未来周标签，不是 DB 日期。
+- **根因**：农业 `_fetch` 可静默回退任意旧缓存，`tracker_agri` 不校对预期交易日；任一库命中即全局跳过的闸门会掩盖缺市场；`INSERT OR REPLACE` 可以改写已公布日证据；月更 Scorecard 的忽略规则让 `git add`/提交失败；看板把周标签当真实日。
+- **实施**：新增严格实时取数策略、主/参考序列新鲜度闸门、显式失败状态；双库追加式审计与不可覆盖保存；按市场目标预检与健康闸门；真实数据日期展示；月度 Scorecard 白名单、强制暂存、无变更不空提交；工作流 concurrency 串行，补 PushDeer 缺失 import。具体文件/函数/测试见 [CHANGES_2026-12-15.md](CHANGES_2026-12-15.md)。
+- **测试**：新 `tests/test_data_integrity.py` 14 项全部通过，旧 `scripts/verify_ci_fix.py` 全部通过并接入 CI；在临时整树副本实网验证农业 data_asof=12-15（YELLOW 40→inserted，重跑 identical，6506 行），医药看板真实日期 12-15；医药同日期改值返回明确 conflict、不再覆盖。期间一次未切临时目录的冒烟写到了真实农业库/缓存，已 `git restore` 还原并确认真实数据回到起点后续均隔离执行。
+- **未做/限制**：未改模型、未触发真实远端运行/微信推送；法定节假日仍需交易日历，当前保守失败关闭；月度文件是否在下月 1 日由 GitHub 成功提交需上线后观察；`force=true` 在同日新价与旧行不同时变 conflict 是设计结果，显式修订机制未做。

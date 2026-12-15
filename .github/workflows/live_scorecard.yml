@@ -1,5 +1,9 @@
 name: Live Scorecard 月度落盘
 
+concurrency:
+  group: financial-analysis-evidence-write
+  cancel-in-progress: false
+
 on:
   schedule:
     # 每月 1 号 UTC 07:30(北京 15:30;schedule 有延迟,月报无准点要求)
@@ -24,5 +28,11 @@ jobs:
         run: |
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/processed/live_scorecard.md data/processed/live_scorecard.csv
-          git diff --staged --quiet || (git commit -m "[scorecard] $(date +%Y-%m-%d) 实盘记录月度落盘" && git push)
+          # 两份文件是月度裁决证据，绝不能因忽略规则/无变更静默成功。
+          git add -f data/processed/live_scorecard.md data/processed/live_scorecard.csv
+          if git diff --staged --quiet; then
+            echo "::notice::Scorecard 内容与已提交版本一致（或本月无新增记录），无需新提交"
+          else
+            git commit -m "[scorecard] $(date +%Y-%m-%d) 实盘记录月度落盘"
+            git push
+          fi

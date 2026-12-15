@@ -6,12 +6,15 @@ path = sys.argv[1] if len(sys.argv) > 1 else "output_agri.txt"
 with open(path, encoding="utf-8", errors="replace") as f:
     text = f.read()
 
-m = re.search(r"\[(SILENT|YELLOW|RED)\]", text)
-if m:
-    alert = m.group(1).lower()
-elif re.search(r"\[(ERROR|WARN)\]|Traceback", text):
+# 先查硬错误：即使更早打印过正常级别，后续落库/保存失败也绝不能被覆盖成正常。
+# 非致命 [WARN] 只在没有正常信号时降级为 error（保留旧口径）。
+if re.search(r"\[ERROR\]|Traceback", text):
     # 取数失败会在打印级别之前退出（只留 [ERROR]）。旧逻辑默认 silent，
     # 等于把"数据没取到"上报成"常态区间"。故障一律标 error。
+    alert = "error"
+elif (m := re.search(r"\[(SILENT|YELLOW|RED)\]", text)):
+    alert = m.group(1).lower()
+elif re.search(r"\[WARN\]", text):
     alert = "error"
 else:
     alert = "unknown"

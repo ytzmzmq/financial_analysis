@@ -4,14 +4,13 @@ import sys, re
 with open("output.txt", "r", encoding="utf-8", errors="replace") as f:
     text = f.read()
 
-# 解析 alert: 找 [SILENT] 或 [YELLOW] 或 [RED]
-# 注意：取数/计算失败时 notify.py 会在打印级别之前就 return（只留下 [ERROR]），
-# 旧逻辑把"没有级别"默认成 silent，等于把故障上报成"常态区间"。
-# 这里显式区分三种情况，故障一律标 error，绝不伪装成正常信号。
-m = re.search(r'\[(SILENT|YELLOW|RED)\]', text)
-if m:
+# 解析 alert: 先查硬错误 [ERROR]/Traceback，非致命 [WARN] 只在无正常信号时降级。
+# 硬错误必须优先，不能被此前已打印的 [YELLOW] 等覆盖；缺少输出为 unknown。
+if re.search(r'\[ERROR\]|Traceback', text):
+    alert = "error"
+elif (m := re.search(r'\[(SILENT|YELLOW|RED)\]', text)):
     alert = m.group(1).lower()
-elif re.search(r'\[(ERROR|WARN)\]|Traceback', text):
+elif re.search(r'\[WARN\]', text):
     alert = "error"
 else:
     alert = "unknown"

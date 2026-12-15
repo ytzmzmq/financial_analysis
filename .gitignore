@@ -1,7 +1,11 @@
 __pycache__/
 *.pyc
 dashboard.html
-data/processed/
+# 运行产物默认忽略，但月度实盘裁决是必须入库的审计证据，显式白名单。
+# 先忽略目录内容（而不是整个目录），否则 git 无法重新包含其中的白名单文件。
+data/processed/**
+!data/processed/live_scorecard.md
+!data/processed/live_scorecard.csv
 data/raw/
 .vscode/
 .idea/

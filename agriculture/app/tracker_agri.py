@@ -5,13 +5,15 @@
 输出: 人类可读信号摘要（首行含 [SILENT|YELLOW|RED] 供 ci_parse_agri 解析）
 存储: agriculture/data/processed/signals.db（signals + system_log）
 
-模型：加载冻结配置 src/models/model_config_agri.json（V1.2 周期主导），
-在线拉取数据（失败回退本地缓存），重放持仓状态并生成今日建议。
+模型：加载冻结配置 src/models/model_config_agri.json（V1.3 周期主导），
+在线拉取数据（实时入口禁止静默回退旧缓存），通过交易日新鲜度闸门后
+重放持仓状态并生成今日建议。
 """
 from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import traceback
 from datetime import datetime
@@ -19,17 +21,20 @@ from pathlib import Path
 
 AGRI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AGRI))
+sys.path.insert(0, str(AGRI.parent / "scripts"))
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 import pandas as pd  # noqa: E402
 
 from src.backtest.backtester import desired_position_v12, position_signals, run_backtest  # noqa: E402
-from src.data_fetcher.akshare_source import load_core_data  # noqa: E402
+from should_run_today import BEIJING, latest_completed_session  # noqa: E402
+from src.data_fetcher.akshare_source import assess_live_freshness, load_core_data  # noqa: E402
 from src.models.factor_library import composite_score  # noqa: E402
 from src.models.pipeline import build_features  # noqa: E402
 from src.models.streak_stats import current_streak_card  # noqa: E402
 
 CONFIG_PATH = AGRI / "src" / "models" / "model_config_agri.json"
+STATE_PATH = AGRI / "data" / "processed" / "latest_state.json"
 
 
 def load_config() -> dict:
@@ -50,6 +55,27 @@ def tables_from_records(tables_json: dict) -> dict[str, pd.DataFrame]:
     return out
 
 
+def write_unavailable_state(cfg: dict, status: str, reason: str,
+                            data_asof: str | None = None,
+                            expected_session: str | None = None,
+                            source_modes: dict | None = None) -> None:
+    """让看板显式显示错误/陈旧，而不是在不写 state 时退回默认 GREEN。"""
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    STATE_PATH.write_text(json.dumps({
+        "status": status,
+        "date": data_asof or "",
+        "alert": "ERROR",
+        "snapshot": {},
+        "model_version": cfg["version"],
+        "history": [],
+        "nav_history": [],
+        "generated_at": datetime.now(BEIJING).isoformat(timespec="seconds"),
+        "reason": reason,
+        "expected_session": expected_session,
+        "source_modes": source_modes or {},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def main() -> int:
     cfg = load_config()
     sig_cfg = cfg["signals"]
@@ -57,16 +83,54 @@ def main() -> int:
 
     import db_agri  # noqa: PLC0415 — 延迟导入便于脚本独立运行
 
+    now_bj = datetime.now(BEIJING)
+    expected_session = latest_completed_session(now_bj)
+    run_id = os.environ.get("GITHUB_RUN_ID") or f"local-{now_bj.strftime('%Y%m%d%H%M%S')}"
     try:
-        data = load_core_data(use_cache_days=None)
-        feats = build_features(data, regime_params=cfg["regime"])
-    except Exception as e:  # noqa: BLE001 — 数据源全挂：记录并降级退出
-        msg = f"data fetch failed: {type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}"
+        # 实时入口不读“任意年龄”的旧缓存兜底；失败即失败，不能重标成今日实盘。
+        data = load_core_data(use_cache_days=None, allow_stale_fallback=False)
+    except Exception as e:  # noqa: BLE001 — 数据源失败：不落信号
+        msg = f"实时数据拉取失败（禁止旧缓存回退）: {type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}"
         try:
             db_agri.log_error("tracker", msg)
         except Exception:  # noqa: BLE001
             print(msg, file=sys.stderr)
+        write_unavailable_state(cfg, "error", msg, expected_session=str(expected_session))
         print(f"[ERROR] Score: 0 | 数据获取失败，今日无信号（{type(e).__name__}）")
+        return 1
+
+    freshness = assess_live_freshness(data, expected_session)
+    if not freshness["ok"]:
+        reason = freshness["reason"]
+        msg = f"实时数据新鲜度校验失败：{reason}（预期至少到 {expected_session}）"
+        try:
+            db_agri.log_error("data_freshness", msg)
+        except Exception:  # noqa: BLE001
+            print(msg, file=sys.stderr)
+        write_unavailable_state(
+            cfg, "stale", msg,
+            data_asof=freshness.get("primary_last_date"),
+            expected_session=str(expected_session),
+            source_modes=freshness.get("source_modes"),
+        )
+        print(f"[ERROR] Score: 0 | 农业数据未更新，今日不发布实盘信号（{reason}）")
+        return 1
+
+    try:
+        feats = build_features(data, regime_params=cfg["regime"])
+    except Exception as e:  # noqa: BLE001
+        msg = f"feature build failed: {type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}"
+        try:
+            db_agri.log_error("tracker", msg)
+        except Exception:  # noqa: BLE001
+            print(msg, file=sys.stderr)
+        write_unavailable_state(
+            cfg, "error", msg,
+            data_asof=freshness.get("primary_last_date"),
+            expected_session=str(expected_session),
+            source_modes=freshness.get("source_modes"),
+        )
+        print(f"[ERROR] Score: 0 | 农业特征计算失败，今日无信号（{type(e).__name__}）")
         return 1
 
     daily, cond, factors = feats["daily"], feats["cond"], feats["factors"]
@@ -135,6 +199,25 @@ def main() -> int:
         "card": card,
     }
 
+    try:
+        save_outcome = db_agri.save_signal(
+            date=str(today.date()), score=panic_today, action=event, alert_level=alert,
+            price=close_today, holding=holding, cycle_score=cycle_score,
+            cycle_phase=cycle_phase, hog_phase=hog_phase, recession_prob=recession,
+            streak_days=streak_today, p_up_tomorrow=p_up, panic_score=panic_today,
+            buy_date=buy_date, model_version=cfg["version"],
+            factor_snapshot=snapshot, is_live=True, run_id=run_id, data_asof=str(today.date()),
+        )
+    except Exception as e:  # noqa: BLE001
+        db_agri.log_error("tracker", f"save_signal failed: {e}")
+        write_unavailable_state(
+            cfg, "conflict" if isinstance(e, db_agri.SignalConflictError) else "error",
+            f"save_signal failed: {e}", data_asof=str(today.date()),
+            expected_session=str(expected_session), source_modes=freshness.get("source_modes"),
+        )
+        print(f"[ERROR] Score: 0 | 农业 {today.date()} 信号保存失败，未更新实盘（{type(e).__name__}）")
+        return 1
+
     print(f"[{alert}] Score: {int(round(panic_today))} | 农业 {cfg['version']} {today.date()}")
     print(f"价格 {close_today:.0f} | 周期 {cycle_phase}({cycle_score:+.2f}) | 猪周期 {hog_phase} | "
           f"收缩概率 {recession:.0%}")
@@ -145,19 +228,7 @@ def main() -> int:
         parts = [f"{k}:{v['state']}(P涨{v['p_up']:.0%},20日中位{v['fwd20_med']:+.1%})"
                  for k, v in card["conditions"].items()]
         print("L-B2 参考卡: " + " | ".join(parts) if parts else "L-B2 参考卡: 当前无连跌")
-    print(f"警报级别: {alert.upper()}")
-
-    try:
-        db_agri.save_signal(
-            date=str(today.date()), score=panic_today, action=event, alert_level=alert,
-            price=close_today, holding=holding, cycle_score=cycle_score,
-            cycle_phase=cycle_phase, hog_phase=hog_phase, recession_prob=recession,
-            streak_days=streak_today, p_up_tomorrow=p_up, panic_score=panic_today,
-            buy_date=buy_date, model_version=cfg["version"],
-            factor_snapshot=snapshot, is_live=True,
-        )
-    except Exception as e:  # noqa: BLE001
-        db_agri.log_error("tracker", f"save_signal failed: {e}")
+    print(f"警报级别: {alert.upper()} | 数据截至 {today.date()} | 保存结果 {save_outcome}")
 
     # 供 dashboard 使用的最新状态
     hist = bt["state"][["position"]].join(daily["close"]).iloc[-600:]
@@ -171,12 +242,16 @@ def main() -> int:
     nav = nav / nav.iloc[0]
     nav_history = [[str(d.date()), round(float(a), 4), round(float(b), 4)]
                    for d, a, b in nav.itertuples(index=True, name=None)]
-    state_path = AGRI / "data" / "processed" / "latest_state.json"
-    state_path.write_text(json.dumps(
-        {"date": str(today.date()), "alert": alert, "snapshot": snapshot,
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    STATE_PATH.write_text(json.dumps(
+        {"status": "ok", "date": str(today.date()), "alert": alert, "snapshot": snapshot,
          "model_version": cfg["version"], "history": history,
          "nav_history": nav_history,
-         "generated_at": datetime.now().isoformat(timespec="seconds")},
+         "generated_at": datetime.now(BEIJING).isoformat(timespec="seconds"),
+         "data_asof": str(today.date()),
+         "expected_session": str(expected_session), "run_id": run_id,
+         "save_outcome": save_outcome,
+         "source_modes": freshness.get("source_modes")},
         ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 

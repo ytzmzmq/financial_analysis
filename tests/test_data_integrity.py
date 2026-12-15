@@ -1,0 +1,268 @@
+"""数据完整性回归测试（离线，stdlib unittest）。
+
+覆盖本次整改的四条关键不变量：
+1. 农业实时取数不允许静默使用旧缓存；主序列/两个参考市场必须等于应完成交易日。
+2. 信号日期首次写入后不可被覆盖；相同重跑幂等，冲突只追加审计证据。
+3. 预检按医药/农业各自目标独立放行，不能用医药已落库掩盖农业缺信号。
+4. 过去正常级别不能覆盖后续硬错误。
+"""
+from __future__ import annotations
+
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app import db as med_db  # noqa: E402
+from agriculture.app import db_agri  # noqa: E402
+from agriculture.src.data_fetcher import akshare_source as agri_src  # noqa: E402
+from scripts import should_run_today as gate  # noqa: E402
+
+
+def _mini_signal_db(path: Path, dates: list[str]) -> None:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE signals (date TEXT PRIMARY KEY, score REAL)")
+        conn.executemany("INSERT INTO signals VALUES (?, 0)", [(d,) for d in dates])
+        conn.commit()
+
+
+class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.med = Path(self.tmp.name) / "med.db"
+        self.agri = Path(self.tmp.name) / "agri.db"
+
+    def _plan(self, med_dates, agri_dates, when, force=False):
+        self.med.unlink(missing_ok=True)
+        self.agri.unlink(missing_ok=True)
+        _mini_signal_db(self.med, med_dates)
+        _mini_signal_db(self.agri, agri_dates)
+        now = datetime.fromisoformat(when).replace(tzinfo=gate.BEIJING)
+        return gate.plan_markets(now, (self.med, self.agri), force=force)
+
+    def test_medical_done_does_not_hide_missing_agri(self):
+        # 周三 14:45：医药目标为当日；农业只要求上一工作日收盘。
+        plan = self._plan(["2026-12-16"], ["2026-12-14"],
+                          "2026-12-16T14:45:00")
+        self.assertEqual(plan["medical_target"], "2026-12-16")
+        self.assertEqual(plan["agri_target"], "2026-12-15")
+        self.assertFalse(plan["medical_run"])
+        self.assertTrue(plan["agri_run"])
+        self.assertTrue(plan["run"])
+
+    def test_agri_waits_for_completed_session(self):
+        before = self._plan([], ["2026-12-15"], "2026-12-16T15:59:00")
+        self.assertEqual(before["agri_target"], "2026-12-15")
+        self.assertFalse(before["agri_run"])
+        after = self._plan([], ["2026-12-15"], "2026-12-16T16:00:00")
+        self.assertEqual(after["agri_target"], "2026-12-16")
+        self.assertTrue(after["agri_run"])
+
+    def test_both_done_then_force_bypasses_hit_only(self):
+        plan = self._plan(["2026-12-15"], ["2026-12-15"],
+                          "2026-12-16T10:00:00")
+        self.assertFalse(plan["run"])
+        self.assertFalse(plan["medical_run"])
+        self.assertFalse(plan["agri_run"])
+        forced = self._plan(["2026-12-15"], ["2026-12-15"],
+                            "2026-12-16T10:00:00", force=True)
+        self.assertTrue(forced["medical_run"])
+        self.assertTrue(forced["agri_run"])
+
+
+class ImmutableSignalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_medical_insert_identical_conflict_and_audit(self):
+        db_path = Path(self.tmp.name) / "medical.db"
+        rules = [{"name": "L1", "triggered": False},
+                 {"name": "M1", "triggered": False},
+                 {"name": "S3", "triggered": False},
+                 {"name": "V1", "triggered": True}]
+        base = dict(
+            date="2026-12-15", score=2.0, armed=False, alert_level="yellow",
+            price=7267.44, rsi=float("nan"), drawdown_13w=3.0, val_pct_5y=15.0,
+            rules_status=rules, distance_to_trigger={"S3": {}, "V1": {}},
+            model_version="V5.2", signal_tier="hold", n_factors=1,
+            is_live_signal=True, factor_snapshot={"n_factors": 1},
+            l1_triggered=False, run_id="test-run",
+        )
+        with patch.object(med_db, "DB_PATH", db_path):
+            self.assertEqual(med_db.save_signal(**base), "inserted")
+            # NaN 应统一成 NULL；相同重跑不能因 NaN != NaN 被误判为冲突。
+            self.assertEqual(med_db.save_signal(**base), "identical")
+            changed = dict(base, price=7270.0)
+            with self.assertRaises(med_db.SignalConflictError):
+                med_db.save_signal(**changed)
+            rows = med_db.get_history(10)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["price"], 7267.44)
+
+        with closing(sqlite3.connect(db_path)) as conn:
+            outcomes = [r[0] for r in conn.execute(
+                "SELECT outcome FROM signal_audit ORDER BY id")]
+            payloads = [r[0] for r in conn.execute(
+                "SELECT payload FROM signal_audit WHERE outcome='conflict_ignored'")]
+        self.assertEqual(outcomes, ["inserted", "identical", "conflict_ignored"])
+        self.assertEqual(len(payloads), 1)
+        self.assertIn("7270.0", payloads[0])
+
+    def test_agri_insert_identical_conflict_and_audit(self):
+        db_path = Path(self.tmp.name) / "agri.db"
+        base = dict(
+            date="2026-12-15", score=40.0, action="持有", alert_level="YELLOW",
+            price=2568.0, holding=True, cycle_score=0.054,
+            cycle_phase="收缩", hog_phase="收缩", recession_prob=0.906,
+            streak_days=1, p_up_tomorrow=float("nan"), panic_score=40.0,
+            buy_date="2026-07-01", model_version="V1.3",
+            factor_snapshot={"event": "持有"}, is_live=True, run_id="test-run",
+        )
+        with patch.object(db_agri, "DB_PATH", db_path):
+            self.assertEqual(db_agri.save_signal(**base), "inserted")
+            self.assertEqual(db_agri.save_signal(**base), "identical")
+            with self.assertRaises(db_agri.SignalConflictError):
+                db_agri.save_signal(**dict(base, score=41.0, panic_score=41.0))
+            rows = db_agri.get_history(10)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["score"], 40.0)
+            self.assertEqual(rows[0]["alert_level"], "YELLOW")
+
+        with closing(sqlite3.connect(db_path)) as conn:
+            outcomes = [r[0] for r in conn.execute(
+                "SELECT outcome FROM signal_audit ORDER BY id")]
+        self.assertEqual(outcomes, ["inserted", "identical", "conflict_ignored"])
+
+
+def _frame(dates):
+    df = pd.DataFrame({"close": [1.0] * len(dates)},
+                      index=pd.to_datetime(dates))
+    df.attrs["fetch_status"] = "online"
+    return df
+
+
+class FreshnessTests(unittest.TestCase):
+    def test_all_three_series_match_expected(self):
+        data = {
+            "agri": _frame(["2026-12-14", "2026-12-15"]),
+            "hs300": _frame(["2026-12-15"]),
+            "agri_cs": _frame(["2026-12-15"]),
+        }
+        result = agri_src.assess_live_freshness(data, "2026-12-15")
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual(result["primary_last_date"], "2026-12-15")
+        self.assertEqual(result["source_modes"]["agri"], "online")
+
+    def test_stale_primary_fails(self):
+        data = {
+            "agri": _frame(["2026-12-11"]),
+            "hs300": _frame(["2026-12-15"]),
+            "agri_cs": _frame(["2026-12-15"]),
+        }
+        result = agri_src.assess_live_freshness(data, "2026-12-15")
+        self.assertFalse(result["ok"])
+        self.assertIn("2026-12-11", result["reason"])
+
+    def test_each_reference_required(self):
+        data = {
+            "agri": _frame(["2026-12-15"]),
+            "hs300": _frame(["2026-12-15"]),
+            "agri_cs": _frame(["2026-12-14"]),
+        }
+        result = agri_src.assess_live_freshness(data, "2026-12-15")
+        self.assertFalse(result["ok"])
+        self.assertIn("上证农业参考序列", result["reason"])
+
+    def test_unfinished_or_future_bar_rejected(self):
+        data = {
+            "agri": _frame(["2026-12-15", "2026-12-16"]),
+            "hs300": _frame(["2026-12-15"]),
+            "agri_cs": _frame(["2026-12-15"]),
+        }
+        result = agri_src.assess_live_freshness(data, "2026-12-15")
+        self.assertFalse(result["ok"])
+        self.assertIn("2026-12-16", result["reason"])
+
+
+class CachePolicyTests(unittest.TestCase):
+    def test_strict_fallback_refuses_old_cache_but_opt_in_allowed(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(agri_src, "CACHE_DIR", Path(td)):
+            old = _frame(["2026-12-10", "2026-12-11"])
+            old.index.name = "date"
+            agri_src._write_cache("unit", old)
+
+            def offline():
+                raise ConnectionError("offline")
+
+            with self.assertRaises(RuntimeError) as caught:
+                agri_src._fetch("unit", offline, None, allow_stale_fallback=False)
+            self.assertIn("拒绝静默使用", str(caught.exception))
+            self.assertIn("2026-12-11", str(caught.exception))
+
+            allowed = agri_src._fetch("unit", offline, None, allow_stale_fallback=True)
+            self.assertEqual(allowed.attrs["fetch_status"], "cache_fallback")
+            self.assertEqual(allowed["close"].tolist(), [1.0, 1.0])
+
+    def test_online_success_marks_source_and_updates_cache(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(agri_src, "CACHE_DIR", Path(td)):
+            fresh = _frame(["2026-12-14", "2026-12-15"])
+            fresh.index.name = "date"
+            out = agri_src._fetch("unit", lambda: fresh.copy(), None,
+                                  allow_stale_fallback=False)
+            self.assertEqual(out.attrs["fetch_status"], "online")
+            self.assertEqual(out.attrs["fetch_last_date"], "2026-12-15")
+            cached = agri_src._read_cache("unit")
+            self.assertEqual(len(cached), 2)
+
+
+class ParserPriorityTests(unittest.TestCase):
+    def _run(self, cwd, *args):
+        completed = subprocess.run(
+            [sys.executable, *map(str, args)], cwd=cwd,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr.decode("utf-8", "replace"))
+
+    def test_medical_late_hard_error_beats_earlier_yellow(self):
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "output.txt").write_text(
+                "  [YELLOW] 近触发\n  [ERROR] 信号保存失败\n", encoding="utf-8")
+            self._run(td, ROOT / "app" / "ci_parse.py")
+            fields = dict(line.split("=", 1) for line in
+                          Path(td, "alert_result.txt").read_text(encoding="utf-8").splitlines())
+            self.assertEqual(fields["alert"], "error")
+
+    def test_agri_late_hard_error_beats_earlier_yellow(self):
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "output_agri.txt").write_text(
+                "[YELLOW] Score: 40\n[ERROR] 农业信号保存失败\n", encoding="utf-8")
+            self._run(td, ROOT / "agriculture" / "app" / "ci_parse_agri.py")
+            fields = dict(line.split("=", 1) for line in
+                          Path(td, "alert_result_agri.txt").read_text(encoding="utf-8").splitlines())
+            self.assertEqual(fields["alert"], "error")
+
+    def test_warn_without_signal_is_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "output.txt").write_text("  [WARN] auxiliary data unavailable\n",
+                                             encoding="utf-8")
+            self._run(td, ROOT / "app" / "ci_parse.py")
+            fields = dict(line.split("=", 1) for line in
+                          Path(td, "alert_result.txt").read_text(encoding="utf-8").splitlines())
+            self.assertEqual(fields["alert"], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()

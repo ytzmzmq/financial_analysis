@@ -22,8 +22,8 @@ STATE_PATH = AGRI / "data" / "processed" / "latest_state.json"
 CONFIG_PATH = AGRI / "src" / "models" / "model_config_agri.json"
 OUT_PATH = AGRI.parent / "dashboard_agri.html"
 
-ALERT_COLOR = {"RED": "#c0392b", "YELLOW": "#d4a017", "SILENT": "#27ae60"}
-ALERT_TEXT = {"RED": "行动日", "YELLOW": "关注", "SILENT": "常态"}
+ALERT_COLOR = {"RED": "#c0392b", "YELLOW": "#d4a017", "SILENT": "#27ae60", "ERROR": "#c0392b"}
+ALERT_TEXT = {"RED": "行动日", "YELLOW": "关注", "SILENT": "常态", "ERROR": "数据异常 · 未发布实盘信号"}
 
 
 def esc(s) -> str:
@@ -105,8 +105,40 @@ def main() -> None:
     cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     state = json.loads(STATE_PATH.read_text(encoding="utf-8")) if STATE_PATH.exists() else {}
     snap = state.get("snapshot", {})
-    alert = state.get("alert", "SILENT")
+    state_status = state.get("status", "ok")
+    # 旧版 state 没有 status 字段，SILENT 仍视为正常；新失败状态或无 state 不伪装常态。
+    abnormal = (not state) or state_status != "ok" or state.get("alert") not in ("RED", "YELLOW", "SILENT")
+    alert = "ERROR" if abnormal else state["alert"]
     color = ALERT_COLOR.get(alert, "#888")
+    state_date = state.get("date") or "无数据"
+    expected_session = state.get("expected_session") or "—"
+    card = (snap.get("card") or {}).get("conditions", {})
+    cond_rows = ""
+    for k, v in card.items():
+        cond_rows += f"<li><b>{esc(k)}</b> 当前 {esc(v['state'])}：历史同状态连跌后，次日上涨概率 {v['p_up']:.0%}，20 日收益中位数 {v['fwd20_med']:+.2%}（样本 {v['n_obs']}）</li>"
+    if abnormal:
+        reason_text = state.get("reason") or "未找到本次运行状态（latest_state.json 缺失）；不显示常态或交易建议。"
+        diag_html = (
+            '<div class="diag"><b>本次未发布实盘信号。</b> '
+            f'原因：{esc(reason_text)}<br>数据截至：{esc(state_date)} ｜ '
+            f'预期至少到：{esc(expected_session)}</div>'
+        )
+        signal_cards = (
+            '<div class="warn"><b>本次运行没有可用的新信号快照。</b> '
+            '下方仅保留历史数据库与冻结模型档案，不能作为今日建议。</div>'
+        )
+        reference_html = '<p class="note">本次运行无有效信号，连跌参考卡不适用。</p>'
+    else:
+        diag_html = ""
+        signal_cards = f"""<div class="grid">
+<div class="card"><div class="k">收盘 / 今日建议</div><div class="v">{esc(snap.get('hold_days') is not None and '持仓中' or '空仓')}</div><div class="s">{esc(snap.get('event', ''))}{(' · 已持有 ' + str(snap.get('hold_days')) + ' 天') if snap.get('hold_days') is not None else ''}</div></div>
+<div class="card"><div class="k">周期相位（CycleScore）</div><div class="v">{esc(snap.get('cycle_phase', '—'))}（{snap.get('cycle_score', 0):+.2f}）</div><div class="s">HP 月频周期分量，谷=+1 峰=-1</div></div>
+<div class="card"><div class="k">猪周期相位</div><div class="v">{esc(snap.get('hog_phase', '—'))}</div><div class="s">生猪价格指数（2015 起周频）</div></div>
+<div class="card"><div class="k">收缩区制概率</div><div class="v">{snap.get('recession_prob', 0):.0%}</div><div class="s">Markov 区制模型（Hamilton 1989）</div></div>
+<div class="card"><div class="k">连跌天数 / 恐慌分</div><div class="v">{snap.get('streak_days', 0)} 天 / {snap.get('panic_score', 0):.0f}</div><div class="s">恐慌加速买入线 = {esc(cfg['signals']['panic_threshold'])}</div></div>
+</div>"""
+        reference_html = ('<ul>' + cond_rows + '</ul>' if cond_rows else
+                          '<p class="note">当前无连续下跌（连跌 0 天），参考卡不适用。</p>')
 
     with sqlite3.connect(str(DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
@@ -118,22 +150,11 @@ def main() -> None:
     ve = cfg.get("validation_eval", {})
     freq = cfg["streak_tables"]["frequency"]
     markov = cfg["streak_tables"]["markov"]
-    card = (snap.get("card") or {}).get("conditions", {})
-
-    card_rows = "".join(
-        f"<tr><td>{esc(k)}</td><td>{esc(v['state'])}</td><td>{v['p_up']:.0%}</td>"
-        f"<td>{v['fwd20_med']:+.2%}</td><td>{v['fwd20_win']:.0%}</td><td>{v['n_obs']}</td>"
-        f"{'<td>样本不足合并</td>' if v.get('merged') else '<td></td>'}</tr>"
-        for k, v in card.items())
-
-    cond_rows = ""
-    for k, v in card.items():
-        cond_rows += f"<li><b>{esc(k)}</b> 当前 {esc(v['state'])}：历史同状态连跌后，次日上涨概率 {v['p_up']:.0%}，20 日收益中位数 {v['fwd20_med']:+.2%}（样本 {v['n_obs']}）</li>"
 
     html = f"""<!DOCTYPE html>
 <html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>农业板块周期监控 · {esc(state.get('date', ''))}</title>
+<title>农业板块周期监控 · {esc(state_date)}{' · 数据异常' if abnormal else ''}</title>
 <style>
 body{{font-family:"Microsoft YaHei",system-ui,sans-serif;margin:0;background:#f4f6f8;color:#2c3e50}}
 .wrap{{max-width:920px;margin:0 auto;padding:16px}}
@@ -149,23 +170,19 @@ th,td{{padding:6px 10px;border-bottom:1px solid #f0f2f4;text-align:left}}
 th{{background:#f8f9fa;color:#5a6a7a;font-weight:600}}
 .note{{font-size:12px;color:#7f8c8d;line-height:1.7}}
 ul{{font-size:13px;line-height:1.8}} .warn{{background:#fff8e1;border-left:4px solid #d4a017;padding:8px 12px;border-radius:6px;font-size:12.5px}}
+.diag{{background:#fff1f0;border-left:4px solid #c0392b;padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.7;margin-bottom:14px}}
 </style></head><body><div class="wrap">
 
 <div class="banner" style="background:{color}">
 <h1>农业板块周期监控 · {ALERT_TEXT.get(alert, alert)}（{alert}）</h1>
-<div class="sub">{esc(state.get('date', ''))} · 模型 {esc(state.get('model_version', ''))} · 申万农林牧渔指数 · 生成于 {esc(state.get('generated_at', ''))}</div>
+<div class="sub">数据截至 {esc(state_date)} · 模型 {esc(state.get('model_version', ''))} · 申万农林牧渔指数 · 生成于 {esc(state.get('generated_at', ''))}</div>
 </div>
+{diag_html}
 
-<div class="grid">
-<div class="card"><div class="k">收盘 / 今日建议</div><div class="v">{esc(snap.get('hold_days') is not None and '持仓中' or '空仓')}</div><div class="s">{esc(snap.get('event', ''))}{(' · 已持有 ' + str(snap.get('hold_days')) + ' 天') if snap.get('hold_days') is not None else ''}</div></div>
-<div class="card"><div class="k">周期相位（CycleScore）</div><div class="v">{esc(snap.get('cycle_phase', '—'))}（{snap.get('cycle_score', 0):+.2f}）</div><div class="s">HP 月频周期分量，谷=+1 峰=-1</div></div>
-<div class="card"><div class="k">猪周期相位</div><div class="v">{esc(snap.get('hog_phase', '—'))}</div><div class="s">生猪价格指数（2015 起周频）</div></div>
-<div class="card"><div class="k">收缩区制概率</div><div class="v">{snap.get('recession_prob', 0):.0%}</div><div class="s">Markov 区制模型（Hamilton 1989）</div></div>
-<div class="card"><div class="k">连跌天数 / 恐慌分</div><div class="v">{snap.get('streak_days', 0)} 天 / {snap.get('panic_score', 0):.0f}</div><div class="s">恐慌加速买入线 = {esc(cfg['signals']['panic_threshold'])}</div></div>
-</div>
+{signal_cards}
 
 <h2>连跌买入参考卡（L-B2 · 基本面条件化）</h2>
-{'<ul>' + cond_rows + '</ul>' if cond_rows else '<p class="note">当前无连续下跌（连跌 0 天），参考卡不适用。</p>'}
+{reference_html}
 <p class="note">机制（文献综述 §10）：高量/跟跌/高波动/大盘强势下的连跌属流动性冲击，倾向反弹；独跌/缩量/猪价利空中途的基本面型连跌倾向惯性。短尺度看流动性条件，半年尺度看估值、情绪与猪周期相位。</p>
 
 <h2>近 600 个交易日</h2>
@@ -192,7 +209,7 @@ ul{{font-size:13px;line-height:1.8}} .warn{{background:#fff8e1;border-left:4px s
 </table>
 <div class="warn">⚠️ 诚实披露：测试段在 V1.0/V1.1/V1.2 三个版本各评估过一次（共 3 次），上表测试段统计量存在乐观偏差；Reality Check 与 DSR 未达显著，策略价值主张是「周期状态识别 + 赔率改善 + 回撤收缩」，<b>不承诺收益率</b>。真实基准以实盘与月度审计为准。</div>
 
-<h2>近期信号（SQLite）</h2>
+<h2>近期已落库信号（SQLite{' · 可能早于本次运行' if abnormal else ''}）</h2>
 {table_html([{k: r[k] for k in ('date', 'alert_level', 'action', 'price', 'cycle_score', 'hog_phase', 'streak_days')} for r in hist_rows],
             ['date', 'alert_level', 'action', 'price', 'cycle_score', 'hog_phase', 'streak_days'],
             ['日期', '警报', '建议', '收盘', 'CycleScore', '猪相位', '连跌'])}

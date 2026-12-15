@@ -97,13 +97,19 @@ def build_dashboard(output_path: str = "dashboard.html"):
 
     dist = distance_to_trigger(df, med_w, margin_w=margin_w, config=config)
 
+    # W-FRI 会把当前尚未结束的一周标成未来周五。信号/DB 用真实最后观测日；
+    # 看板也只把最后这个未收盘周的点标到真实数据日，避免“数据至未来日期”。
+    actual_last_date = med.index[-1].normalize()
     weekly_data = []
     for i in range(max(0, len(df) - 104), len(df)):
         r = df.iloc[i]
-        weekly_data.append({"time": r.name.strftime("%Y-%m-%d"), "value": round(float(r["price"]), 2),
+        point_date = r.name
+        if i == len(df) - 1 and point_date.normalize() > actual_last_date:
+            point_date = actual_last_date
+        weekly_data.append({"time": point_date.strftime("%Y-%m-%d"), "value": round(float(r["price"]), 2),
                             "armed": bool(r["armed"]), "score": round(float(r["score"]), 1)})
 
-    data_date_str = df.index[-1].strftime("%Y-%m-%d")
+    data_date_str = actual_last_date.strftime("%Y-%m-%d")
 
     # 因子状态（从 evaluate_signal 的 rules_status 动态生成）
     rules_html = ""
@@ -142,7 +148,7 @@ def build_dashboard(output_path: str = "dashboard.html"):
         lw_tag = f"<script>{lw_js}</script>"
     except Exception as e:
         print(f"图表库加载失败: {e}")
-        lw_tag = f'<script src="{LW_CDN}"></script>'
+        lw_tag = ""
 
     chart_data = json.dumps(weekly_data, ensure_ascii=False)
     waterline_json = json.dumps(waterline_prices, ensure_ascii=False)

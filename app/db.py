@@ -11,12 +11,26 @@ V5.2 新增:
 """
 import json
 import math
+import os
 import sqlite3
+from datetime import datetime as _datetime
 from pathlib import Path
 
 # 数据库文件固定在 data/processed/signals.db（相对于项目根目录）
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = _PROJECT_ROOT / "data" / "processed" / "signals.db"
+
+
+class SignalConflictError(RuntimeError):
+    """同一日期已存在不同信号；保留原始证据并把本次尝试写入审计表。"""
+
+
+def _round_optional(value, ndigits):
+    """统一数值格式；NaN 在 SQLite 中会落成 NULL，比较时也必须归一为 None。"""
+    if value is None:
+        return None
+    value = float(value)
+    return None if math.isnan(value) else round(value, ndigits)
 
 
 # ═══════════════════════════════════════════
@@ -64,6 +78,18 @@ def _get_conn():
             source TEXT,
             level TEXT,
             message TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS signal_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            data_asof TEXT,
+            run_id TEXT,
+            model_version TEXT,
+            payload TEXT NOT NULL
         )
     """)
     conn.commit()
@@ -118,9 +144,11 @@ def save_signal(date, score, armed, alert_level, price, rsi,
                 n_factors=0,
                 is_live_signal=True,
                 factor_snapshot=None,
-                l1_triggered=False):
+                l1_triggered=False,
+                run_id=None,
+                data_asof=None):
     """
-    保存一条信号记录（INSERT OR REPLACE，按日期去重）。
+    保存一条信号记录；首次写入 inserted，完全一致 identical，不同内容拒绝覆盖。
 
     V5.2 新增参数:
         model_version: "V5.1" 或 "V5.2"
@@ -129,6 +157,10 @@ def save_signal(date, score, armed, alert_level, price, rsi,
         is_live_signal: True=tracker 实时运行, False=月审回算
         factor_snapshot: JSON 可序列化 dict
         l1_triggered: L1 是否触发
+        run_id / data_asof: 审计追踪信息（不传时自动使用 GITHUB_RUN_ID/信号日期）
+
+    每次尝试追加到 signal_audit。日期一旦有信号即视为已发布实盘证据，不能用
+    INSERT OR REPLACE 悄然重写；冲突版本只在审计表留存并抛 SignalConflictError。
     """
     conn = _get_conn()
 
@@ -148,35 +180,75 @@ def save_signal(date, score, armed, alert_level, price, rsi,
     # factor_snapshot 序列化
     snapshot_json = json.dumps(factor_snapshot, ensure_ascii=False) if factor_snapshot else "{}"
 
-    conn.execute("""
-        INSERT OR REPLACE INTO signals
-        (date, score, armed, alert_level, price, rsi, drawdown_13w, val_pct_5y,
-         m1_triggered, s3_triggered, v1_triggered, s3_trigger_price, v1_trigger_price,
-         model_version, signal_tier, n_factors, is_live_signal, factor_snapshot, l1_triggered)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        str(date),
-        round(score, 1),
-        int(armed),
-        alert_level,
-        round(price, 2),
-        round(rsi, 1),
-        round(drawdown_13w, 1),
-        round(val_pct_5y, 1),
-        int(m1),
-        int(s3),
-        int(v1),
-        round(s3_tp, 0) if s3_tp else None,
-        round(v1_tp, 0) if v1_tp else None,
-        model_version,
-        signal_tier,
-        int(n_factors),
-        int(is_live_signal),
-        snapshot_json,
-        int(l1_triggered),
-    ))
-    conn.commit()
-    conn.close()
+    payload = {
+        "date": str(date),
+        "score": _round_optional(score, 1),
+        "armed": int(armed),
+        "alert_level": alert_level,
+        "price": _round_optional(price, 2),
+        "rsi": _round_optional(rsi, 1),
+        "drawdown_13w": _round_optional(drawdown_13w, 1),
+        "val_pct_5y": _round_optional(val_pct_5y, 1),
+        "m1_triggered": int(m1),
+        "s3_triggered": int(s3),
+        "v1_triggered": int(v1),
+        "s3_trigger_price": _round_optional(s3_tp, 0),
+        "v1_trigger_price": _round_optional(v1_tp, 0),
+        "model_version": model_version,
+        "signal_tier": signal_tier,
+        "n_factors": int(n_factors),
+        "is_live_signal": int(is_live_signal),
+        "factor_snapshot": snapshot_json,
+        "l1_triggered": int(l1_triggered),
+    }
+    conn.row_factory = sqlite3.Row
+    try:
+        # 串行化“查重→插入/比对→审计”，避免两次运行并发时绕过去重。
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM signals WHERE date = ?", (payload["date"],)
+        ).fetchone()
+        differing = []
+        if existing is None:
+            outcome = "inserted"
+            cols = list(payload)
+            conn.execute(
+                f"INSERT INTO signals ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                tuple(payload[c] for c in cols),
+            )
+        else:
+            for key, value in payload.items():
+                old = existing[key]
+                if key == "factor_snapshot":
+                    try:
+                        same = json.loads(old or "{}") == json.loads(value or "{}")
+                    except (TypeError, ValueError):
+                        same = old == value
+                else:
+                    same = old == value
+                if not same:
+                    differing.append(key)
+            outcome = "conflict_ignored" if differing else "identical"
+        audit_run = run_id or os.environ.get("GITHUB_RUN_ID") or (
+            f"local-{_datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+        )
+        conn.execute(
+            """INSERT INTO signal_audit
+               (date, recorded_at, outcome, data_asof, run_id, model_version, payload)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (payload["date"], _datetime.now().isoformat(timespec="seconds"), outcome,
+             data_asof or payload["date"], audit_run, model_version,
+             json.dumps(payload, ensure_ascii=False)),
+        )
+        conn.commit()
+        if outcome == "conflict_ignored":
+            raise SignalConflictError(
+                f"signal {payload['date']} already exists with different values; "
+                f"refusing overwrite (fields: {', '.join(differing)})"
+            )
+        return outcome
+    finally:
+        conn.close()
 
 
 def get_history(limit=100):

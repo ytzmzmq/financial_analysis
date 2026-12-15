@@ -22,7 +22,8 @@ from pathlib import Path
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 ALERT_TEXT = {"red": "🔴 行动日", "yellow": "🟡 关注", "silent": "⚪ 常态",
-              "error": "⚠️ 数据异常（未取到数据，非常态）", "unknown": "❓ 无输出（脚本未运行）"}
+              "error": "⚠️ 数据异常（未产出可信信号，非常态）", "unknown": "❓ 无输出（脚本未运行）",
+              "skipped": "本次已有目标日信号，未重跑"}
 BASE_URL = "https://ytzmzmq.github.io/financial_analysis"
 
 
@@ -78,25 +79,39 @@ def main() -> int:
 
     med = read_fields("alert_result.txt")
     agri = read_fields("alert_result_agri.txt")
-    # 文件缺失 = 对应脚本没跑起来，绝不能默认成 silent（否则故障日发"常态"）
-    med_alert = med.get("alert") or "unknown"
-    agri_alert = agri.get("alert") or "unknown"
+    # 预检只补跑缺失市场时，不把未重跑市场当作今日新信号，也不重复推送它。
+    include_med = os.environ.get("INCLUDE_MEDICAL", "true").lower() == "true"
+    include_agri = os.environ.get("INCLUDE_AGRI", "true").lower() == "true"
+    # 纳入推送但文件缺失 = 对应脚本没跑起来，绝不能默认成 silent（否则故障日发"常态"）
+    med_alert = (med.get("alert") or "unknown") if include_med else "skipped"
+    agri_alert = (agri.get("alert") or "unknown") if include_agri else "skipped"
     agri_summary = agri.get("summary", "")
 
-    title = f"医药:{med_alert} 农业:{agri_alert}｜{agri_summary[:24]}"
-    desp = (
-        f"# 每日板块信号（合并推送）\n\n"
-        f"{rules_section}\n\n"
-        f"## 💊 医药生物 {ALERT_TEXT.get(med_alert, med_alert)}（Score {med.get('score', '0')}）\n\n"
-        f"```\n{read_text('output.txt')}\n```\n\n"
-        f"## 🌾 农业 {ALERT_TEXT.get(agri_alert, agri_alert)}（恐慌分 {agri.get('score', '0')}）\n\n"
-        f"{agri_summary}\n\n"
-        f"```\n{read_text('output_agri.txt')}\n```\n\n"
+    title_bits = []
+    if include_med:
+        title_bits.append(f"医药:{med_alert}")
+    if include_agri:
+        title_bits.append(f"农业:{agri_alert}")
+    title = " ".join(title_bits) + (f"｜{agri_summary[:24]}" if include_agri and agri_summary else "")
+
+    desp_parts = [f"# 每日板块信号（合并推送）", rules_section]
+    if include_med:
+        desp_parts.append(
+            f"## 💊 医药生物 {ALERT_TEXT.get(med_alert, med_alert)}（Score {med.get('score', '0')}）\n\n"
+            f"```\n{read_text('output.txt')}\n```"
+        )
+    if include_agri:
+        desp_parts.append(
+            f"## 🌾 农业 {ALERT_TEXT.get(agri_alert, agri_alert)}（恐慌分 {agri.get('score', '0')}）\n\n"
+            f"{agri_summary}\n\n```\n{read_text('output_agri.txt')}\n```"
+        )
+    desp_parts.append(
         f"[🌾 农业看板]({BASE_URL}/dashboard_agri.html)｜"
         f"[💊 医药看板]({BASE_URL}/dashboard.html)｜"
         f"[📖 农业报告](https://github.com/ytzmzmq/financial_analysis/blob/main/agriculture/REPORT.md)｜"
         f"[📋 裁决备忘录](https://github.com/ytzmzmq/financial_analysis/blob/main/DECISION_MEMO_2027-04.md)"
     )
+    desp = "\n\n".join(desp_parts)
 
     sent = False
     key = os.environ.get("PUSH_KEY", "")

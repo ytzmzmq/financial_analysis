@@ -28,7 +28,9 @@ GitHub 对公共仓库的 schedule 触发是 best-effort 排队，本仓库实�
     北京时刻 <  14:00 → 目标日 = 上一个交易日（凌晨补跑窗口，
                         覆盖 schedule 跨过北京午夜的情景）
 
-任一数据源已有目标日信号 → run=false（跳过）；否则 run=true。
+两个市场分别判断：医药尾盘试算沿用 target_session，农业日线使用
+latest_completed_session（北京时间 16:00 前只要求上一工作日收盘，之后要求当日）。
+任一市场缺自己的目标日信号，就只补跑那个市场；不再因医药先跑完而整体跳过农业。
 附带收益：若某次运行的 git push 失败导致信号行缺失，次日凌晨的
 schedule 兜底会以「上一交易日无信号」再次放行，自动回补。
 
@@ -64,6 +66,7 @@ DBS = (
 # 尾盘目标时刻是 14:45，14:00 之前不可能有「当日」信号，以此为分界：
 # 14:00 前视为上一交易日的补跑窗口，14:00 后（含尾盘与晚间兜底）视为当日。
 SESSION_SPLIT_HOUR = 14
+AGRI_READY_HOUR = 16
 
 
 def _prev_trading_day(d: date) -> date:
@@ -79,6 +82,16 @@ def target_session(now: datetime) -> date:
     d = now.date()
     if now.hour < SESSION_SPLIT_HOUR:
         return _prev_trading_day(d)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def latest_completed_session(now: datetime) -> date:
+    """农业日线应已完成的最近交易日（保守按工作日，法定节假日会失败关闭）。"""
+    d = now.date()
+    if now.hour < AGRI_READY_HOUR:
+        d -= timedelta(days=1)
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     return d
@@ -112,24 +125,56 @@ def _rel(p: Path) -> str:
 
 
 def decide(now: datetime, dbs=DBS) -> tuple[str, date, list[str]]:
-    """预检决策（纯函数，便于离线回归）：返回 (run, 目标交易日, 已有信号的数据源)。"""
+    """兼容旧调用的单目标判断；生产预检请使用按市场独立的 plan_markets。"""
     target = target_session(now)
     hit = [_rel(p) for p in dbs if _has_signal(p, target.isoformat())]
     run = "false" if hit else "true"
     return run, target, hit
 
 
+def plan_markets(now: datetime, dbs=DBS, force: bool = False) -> dict:
+    """按市场独立判断是否重跑；force 仅绕过“已有信号”闸门，不绕过数据新鲜度。"""
+    if len(dbs) != 2:
+        raise ValueError("plan_markets expects (medical_db, agri_db)")
+    medical_db, agri_db = dbs
+    medical_target = target_session(now)
+    agri_target = latest_completed_session(now)
+    medical_hit = _has_signal(medical_db, medical_target.isoformat())
+    agri_hit = _has_signal(agri_db, agri_target.isoformat())
+    medical_run = bool(force or not medical_hit)
+    agri_run = bool(force or not agri_hit)
+    return {
+        "run": medical_run or agri_run,
+        "medical_run": medical_run,
+        "agri_run": agri_run,
+        "medical_target": medical_target.isoformat(),
+        "agri_target": agri_target.isoformat(),
+        "medical_hit": medical_hit,
+        "agri_hit": agri_hit,
+    }
+
+
 def main(now: datetime | None = None) -> int:
     now = now or datetime.now(BEIJING)
-    run, target, hit = decide(now)
-    print("预检：北京时刻=%s 目标交易日=%s 已有该日信号的数据源=%s → run=%s" % (
-        now.strftime("%Y-%m-%d %H:%M"), target.isoformat(), hit or "无", run))
+    force = os.environ.get("FORCE_RUN", "false").lower() == "true"
+    plan = plan_markets(now, force=force)
+    print("预检：北京时刻=%s 医药目标=%s 已有=%s run=%s；农业目标=%s 已有=%s run=%s；force=%s" % (
+        now.strftime("%Y-%m-%d %H:%M"), plan["medical_target"], plan["medical_hit"],
+        plan["medical_run"], plan["agri_target"], plan["agri_hit"], plan["agri_run"], force))
 
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as fh:
-            fh.write("run=%s\n" % run)
-        print("已写入 $GITHUB_OUTPUT: run=%s" % run)
+            values = {
+                "run": str(plan["run"]).lower(),
+                "medical_run": str(plan["medical_run"]).lower(),
+                "agri_run": str(plan["agri_run"]).lower(),
+                "medical_target": plan["medical_target"],
+                "agri_target": plan["agri_target"],
+            }
+            for key, value in values.items():
+                fh.write("%s=%s\n" % (key, value))
+        print("已写入 $GITHUB_OUTPUT: %s" % values)
     return 0
 
 
