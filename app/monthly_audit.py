@@ -595,7 +595,7 @@ def generate_report(med_w, margin_w, vol_w=None,
             lines.append(_df_to_md(replay_df))
         else:
             lines.append("### A3b. 模型回算\n")
-            lines.append(_df_to_md(replay_df))
+            lines.append(_df_to_md(replay_result))
     except Exception as e:
         lines.append(f"### A3b. 模型回算\n\n**执行失败**: {e}\n")
 

@@ -1,8 +1,9 @@
 # CLAUDE.md — 医药板块风险收益比监控器
 
 ## 项目概述
-基于五阶段因子优化的医药板块极端超跌检测系统。不是"底部预测器"，是"赔率改善状态识别器"。
-运行环境: Python 3.13, Windows 11, VS Code
+医药（V5.2 四因子两层判定）+ 农业（`agriculture/`，V1.3 单边 HP `degraded=true`）双板块监控系统。
+2026-10-24 模型审查（`MODEL_AUDIT_2026-10-24.md`）确认两者目前均无统计有效性证据；2026-10-24 → 2027-04-30 为参数冻结观测期（见 `DECISION_MEMO_2027-04.md`），仅允许工程/数据/展示修复，不改模型参数。
+运行环境: Python 3.12 (CI) / 3.12+ (Windows 11)
 
 ## 核心架构
 ```
@@ -24,10 +25,10 @@ run_v5_optimizer.py     → 一键重跑五阶段优化
 ```
 
 ## 数据存储
-- 信号历史: `data/processed/signals.db` (SQLite, signals 表, INSERT OR REPLACE 去重)
-- 错误日志: 同库 system_log 表 (timestamp/source/level/message)
-- 旧 CSV (`signal_history.csv`) 首次运行自动导入, 之后不再使用
-- 审计报告: `data/processed/audit_report.md`
+- 医药信号历史: `data/processed/signals.db`（SQLite，`signals` + `signal_audit` + `system_log`；2026-12-15 起取消 `INSERT OR REPLACE`，首次写入不可覆盖，同值幂等，差异抛 `SignalConflictError` 并写 `signal_audit`）
+- 农业信号历史: `agriculture/data/processed/signals.db`（同上不可覆盖 + `signal_audit` 语义）
+- 月度裁决证据: `data/processed/live_scorecard.md` / `.csv`（`.gitignore` 白名单跟踪）
+- 审计报告: `data/processed/audit_report.md`、`agriculture/data/processed/audit_report_agri.md`
 - 执行日志: `data/processed/tracker_log.txt` + `audit_log.txt`
 
 ## API 路由 (server.py)
@@ -65,4 +66,7 @@ factor_optimizer.py 架构: screen_factors() 三漏斗筛选 → factor_health_a
 
 外部数据(north_w/hs300_w/m2_w)已接入数据管线，3个候选因子(S4_north_diverge/E1_market_bear/E2_m2_accel)在RULE_DEFS中有定义但未加入MODEL_CONFIGS——经五阶段筛选均未通过（与现有因子高度共触发或样本不足），代码骨架保留供后续审计重新评估。跨市场因子(XBI/IBB)和产业链因子(化工/食品/房地产)经测试均无独立预测力。
 
-当前因子健康: L1=Stable(Medium), S3=Stable(High), M1=Regime-dependent(Medium), V1=Declining(High,衰减比0.13)。版本决策: Keep Current — 重点观察(需连续2次Declining才启动V5.3)。版本升级准入: 连续2次审计同一因子Declining或任一次Unstable。
+## 治理与审计口径（2026-10-24 / 2026-12-15 更新）
+- 医药 V5.2 移动块自助复核下 0 个因子 Uplift CI 下限 >1%，定位为“未经统计验证的假说型探测器”；农业 V1.3 单边 HP 验证段全未过门槛，`degraded=true` 降级运行。
+- 2027-04-30 前冻结模型参数；个人操作以 `config/personal_rules.json`（`app/rules_engine.py`）为准。
+- 离线回归测试：`python -m unittest discover -s tests -p "test_*.py" -v` 与 `python scripts/verify_ci_fix.py`。

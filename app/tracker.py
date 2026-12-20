@@ -47,11 +47,12 @@ def _load_data() -> dict:
     return result
 
 
-def _compute(data: dict, custom_price: float = None) -> dict:
+def _compute(data: dict, custom_price: float = None, persist: bool = True) -> dict:
     """
     计算信号。
 
     custom_price: 可选, 用指定价格覆盖最新周数据（用于试算）
+    persist: 是否写入 SQLite（Web 实时预览传 False，避免与每日正式信号冲突）
     """
     from src.models.rule_registry import (
         evaluate_signal, evaluate_signal_history,
@@ -112,11 +113,11 @@ def _compute(data: dict, custom_price: float = None) -> dict:
     prev_score = get_latest_score(before_date=actual_last_date)
     prev_alert = get_latest_alert_level(before_date=actual_last_date)
 
-    # Alert level（传入 config，V5.2 按 tier 判定）
-    alert = alert_level(df, prev_score, config=config)
+    # Alert level（传入 config + margin_w，V5.2 按 tier 与价格水位判定）
+    alert = alert_level(df, prev_score, config=config, margin_w=margin_w)
 
-    # 持久化到 SQLite（试算模式不写入）
-    if custom_price is None:
+    # 持久化到 SQLite（试算模式或只读预览不写入）
+    if persist and custom_price is None:
         save_signal(
             date=actual_last_date,
             score=result.score,
@@ -246,7 +247,7 @@ def run_cli():
     if sig["armed"]:
         print(f"\n  右侧确认: MACD={'ON' if sig['macd_ok'] else 'OFF'}  MA2={'ON' if sig['ma2_ok'] else 'OFF'}")
 
-    # Distance to trigger (只显示有明确触发价格的因子: S3, V1)
+    # Distance to trigger (S3/V1 显示触发价格水位，L1/M1 显示指标与阈值差距)
     print(f"\n  距离触发:")
     dist = sig["distance_to_trigger"]
     for key in ["S3", "V1", "L1", "M1"]:
@@ -255,12 +256,19 @@ def run_cli():
         d = dist[key]
         if d["triggered"]:
             print(f"    {d['name']}: 已触发")
-        elif d.get("trigger_price") is not None and not np.isnan(d["trigger_price"]):
-            pct = d.get("pct_away", float("nan"))
-            if pct is not None and not np.isnan(pct):
-                print(f"    {d['name']}: 未触发. 触发价={d['trigger_price']:.0f} (距当前 {pct:+.1f}%)")
-            else:
-                print(f"    {d['name']}: 未触发. 触发价={d['trigger_price']:.0f}")
+        elif d.get("is_price_distance", key in ("S3", "V1")):
+            tp = d.get("trigger_price")
+            if tp is not None and not np.isnan(tp):
+                pct = d.get("pct_away", float("nan"))
+                if pct is not None and not np.isnan(pct):
+                    print(f"    {d['name']}: 未触发. 触发价={tp:.0f} (距当前 {pct:+.1f}%)")
+                else:
+                    print(f"    {d['name']}: 未触发. 触发价={tp:.0f}")
+        else:
+            curr = d.get("current")
+            th = d.get("threshold")
+            if curr is not None and th is not None and not np.isnan(curr):
+                print(f"    {d['name']}: 未触发. 当前 {curr:.2f} (阈值 < {th:g})")
 
     # Alert
     print(f"\n  警报: [{sig['alert']['level'].upper()}] {sig['alert']['message']}")

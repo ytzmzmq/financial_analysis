@@ -22,7 +22,8 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from datetime import datetime
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_PROJECT_ROOT))
 
 DEFAULT_PORT = 8888
 
@@ -332,7 +333,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 
   <div class="footer">
     仅供研究参考，不构成投资建议 &nbsp;|&nbsp;
-    方法论: Triple Barrier + 五规则探测器 &nbsp;|&nbsp; V4.3<br>
+    方法论: V5.2 四因子两层判定（未经统计验证的假说探测器）<br>
     <span id="footer-note"></span>
   </div>
 </div>
@@ -438,12 +439,21 @@ function render(d) {
         <div class="dist-pct triggered">已触发 ✓</div>
       </div>`;
     }
+    if (dt.is_price_distance === false) {
+      const curr = dt.current != null ? dt.current.toFixed(2) : '—';
+      const th = dt.threshold != null ? '< ' + dt.threshold : '—';
+      return `<div class="dist-row">
+        <div class="dist-name">${dt.name}</div>
+        <div class="dist-price">当前 ${curr}</div>
+        <div class="dist-pct far">阈值 ${th}</div>
+      </div>`;
+    }
     const pct = dt.pct_away;
-    const cls = Math.abs(pct) < 2.5 ? 'close' : 'far';
+    const cls = pct != null && Math.abs(pct) < 2.5 ? 'close' : 'far';
     return `<div class="dist-row">
       <div class="dist-name">${dt.name}</div>
-      <div class="dist-price">触发价 ${dt.trigger_price ? dt.trigger_price.toFixed(0) : '—'}</div>
-      <div class="dist-pct ${cls}">${pct ? (pct > 0 ? '+' : '') + pct.toFixed(1) + '%' : '—'}</div>
+      <div class="dist-price">触发价 ${dt.trigger_price != null ? dt.trigger_price.toFixed(0) : '—'}</div>
+      <div class="dist-pct ${cls}">${pct != null ? (pct > 0 ? '+' : '') + pct.toFixed(1) + '%' : '—'}</div>
     </div>`;
   }).join('');
 
@@ -481,11 +491,11 @@ function render(d) {
     }))
   );
 
-  // Waterlines
-  const wl_colors = {D:'#f87171', C:'#34d399'};
-  const wl_labels = {D:'回撤触发', C:'估值触发'};
+  // Waterlines (仅画价格水位型因子 S3/V1)
+  const wl_colors = {S3:'#f87171', V1:'#34d399'};
+  const wl_labels = {S3:'新低触发', V1:'估值触发'};
   Object.entries(d.distance_to_trigger).forEach(([key, dt]) => {
-    if (!dt.trigger_price || dt.triggered) return;
+    if (dt.is_price_distance === false || !dt.trigger_price || dt.triggered || !wl_colors[key]) return;
     const wl = chart.addLineSeries({
       color:wl_colors[key], lineWidth:1, lineStyle:2,
       priceLineVisible:false, lastValueVisible:false,
@@ -661,10 +671,17 @@ def _compute_and_serialize(custom_price: float = None) -> dict:
         log_error("data_fetch", f"Web端数据拉取失败: {e}", "error")
         raise
 
-    sig = _compute(fast_data, custom_price=custom_price)
+    # Web 看板属于交互式实时预览/试算，不写 signals.db，避免盘中价占坑或与当日正式信号冲突
+    sig = _compute(fast_data, custom_price=custom_price, persist=False)
 
     df = sig.get("df")
     dist = sig.get("distance_to_trigger", {})
+
+    def _safe_float(val):
+        if val is None:
+            return None
+        f = float(val)
+        return None if (math.isnan(f) or not math.isfinite(f)) else f
 
     # ── 水位线触发价（确保可序列化）──
     dist_out = {}
@@ -672,8 +689,12 @@ def _compute_and_serialize(custom_price: float = None) -> dict:
         dist_out[k] = {
             "name": v["name"],
             "triggered": bool(v["triggered"]),
-            "trigger_price": float(v["trigger_price"]) if v.get("trigger_price") is not None and not (isinstance(v["trigger_price"], float) and np.isnan(v["trigger_price"])) else None,
-            "pct_away": float(v["pct_away"]) if v.get("pct_away") is not None else 0.0,
+            "is_price_distance": bool(v.get("is_price_distance", k in ("S3", "V1"))),
+            "current": _safe_float(v.get("current")),
+            "trigger_price": _safe_float(v.get("trigger_price")),
+            "pct_away": _safe_float(v.get("pct_away")),
+            "threshold": _safe_float(v.get("threshold")),
+            "gap": _safe_float(v.get("gap")),
         }
 
     # ── 近两年周线数据 ──
@@ -826,10 +847,19 @@ class Handler(BaseHTTPRequestHandler):
             fresh = (_dash_cache["body"] is not None and
                      now - _dash_cache["ts"] < DASHBOARD_CACHE_TTL)
         if not fresh:
-            subprocess.run([sys.executable, "app/dashboard.py"],
-                           capture_output=True, timeout=120)
+            dash_script = _PROJECT_ROOT / "app" / "dashboard.py"
+            dash_html = _PROJECT_ROOT / "dashboard.html"
+            proc = subprocess.run(
+                [sys.executable, str(dash_script)],
+                cwd=str(_PROJECT_ROOT),
+                capture_output=True,
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                print(f"  [ERROR] dashboard.py exit={proc.returncode}: "
+                      f"{proc.stderr.decode('utf-8', errors='replace')[:300]}")
             try:
-                body = Path("dashboard.html").read_bytes()
+                body = dash_html.read_bytes()
             except OSError:
                 self._respond_json_error(500, "dashboard unavailable")
                 return
@@ -864,7 +894,7 @@ class Handler(BaseHTTPRequestHandler):
             self._respond_json_error(500, "internal server error")
 
     def _serve_lw(self):
-        js_path = Path("data/lightweight-charts.min.js")
+        js_path = _PROJECT_ROOT / "data" / "lightweight-charts.min.js"
         if not js_path.exists():
             self._respond(404, b"", "application/javascript")
             return

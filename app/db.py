@@ -42,7 +42,13 @@ def _ensure_column(conn, table, column, col_type, default=None):
     cursor = conn.execute(f"PRAGMA table_info({table})")
     existing = {row[1] for row in cursor.fetchall()}
     if column not in existing:
-        default_clause = f"DEFAULT {json.dumps(default)}" if default is not None else ""
+        if default is None:
+            default_clause = ""
+        elif isinstance(default, str):
+            escaped = default.replace("'", "''")
+            default_clause = f"DEFAULT '{escaped}'"
+        else:
+            default_clause = f"DEFAULT {default}"
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type} {default_clause}")
         conn.commit()
         print(f"[db] 迁移: 新增 {table}.{column} ({col_type})")
@@ -95,12 +101,12 @@ def _get_conn():
     conn.commit()
 
     # V5.2 幂等扩列（重复执行安全）
-    _ensure_column(conn, "signals", "model_version", "TEXT", "'V5.1'")
-    _ensure_column(conn, "signals", "signal_tier", "TEXT", "''")
-    _ensure_column(conn, "signals", "n_factors", "INTEGER", "0")
-    _ensure_column(conn, "signals", "is_live_signal", "INTEGER", "1")
-    _ensure_column(conn, "signals", "factor_snapshot", "TEXT", "'{}'")
-    _ensure_column(conn, "signals", "l1_triggered", "INTEGER", "0")
+    _ensure_column(conn, "signals", "model_version", "TEXT", "V5.1")
+    _ensure_column(conn, "signals", "signal_tier", "TEXT", "")
+    _ensure_column(conn, "signals", "n_factors", "INTEGER", 0)
+    _ensure_column(conn, "signals", "is_live_signal", "INTEGER", 1)
+    _ensure_column(conn, "signals", "factor_snapshot", "TEXT", "{}")
+    _ensure_column(conn, "signals", "l1_triggered", "INTEGER", 0)
 
     _migrate_csv(conn)
     return conn

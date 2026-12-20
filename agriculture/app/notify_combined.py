@@ -32,7 +32,16 @@ def push_serverchan(title: str, content: str, key: str) -> bool:
         url = f"https://sctapi.ftqq.com/{key}.send"
         data = json.dumps({"title": title, "desp": content}).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=10)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            print(f"  [ServerChan] Failed: non-JSON response: {raw[:200]}")
+            return False
+        if body.get("code") != 0:
+            print(f"  [ServerChan] Failed: code={body.get('code')} msg={body.get('message') or body.get('info')}")
+            return False
         return True
     except Exception as e:  # noqa: BLE001
         print(f"  [ServerChan] Failed: {e}")
@@ -44,7 +53,16 @@ def push_pushdeer(title: str, content: str, key: str) -> bool:
         url = ("https://api2.pushdeer.com/message/push?pushkey=" + urllib.parse.quote(key)
                + "&text=" + urllib.parse.quote(title)
                + "&desp=" + urllib.parse.quote(content))
-        urllib.request.urlopen(url, timeout=10)
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            print(f"  [PushDeer] Failed: non-JSON response: {raw[:200]}")
+            return False
+        if body.get("code") != 0:
+            print(f"  [PushDeer] Failed: code={body.get('code')} msg={body.get('error') or body.get('message')}")
+            return False
         return True
     except Exception as e:  # noqa: BLE001
         print(f"  [PushDeer] Failed: {e}")

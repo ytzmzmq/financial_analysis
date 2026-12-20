@@ -148,6 +148,16 @@ def main() -> None:
     bh = cfg.get("test_eval_bh", {})
     ao = cfg.get("anti_overfit", {})
     ve = cfg.get("validation_eval", {})
+    proto = cfg.get("protocol", {})
+    peek_count = proto.get("test_peek_count", "?")
+    peek_note = proto.get("test_peek_note", "")
+    is_degraded = bool(cfg.get("degraded", False))
+    degraded_banner = (
+        '<div class="warn" style="margin-bottom:14px">⚠️ <b>降级运行（degraded=true）</b>：'
+        '单边 HP 诚实重算下验证段 6 配置全部未达门槛，当前仅作“未验证的观测监控器”运行，'
+        '不作为操作指令；请以个人规则表（config/personal_rules.json）与实盘记录为准。</div>'
+        if (is_degraded and not abnormal) else ""
+    )
     freq = cfg["streak_tables"]["frequency"]
     markov = cfg["streak_tables"]["markov"]
 
@@ -178,6 +188,7 @@ ul{{font-size:13px;line-height:1.8}} .warn{{background:#fff8e1;border-left:4px s
 <div class="sub">数据截至 {esc(state_date)} · 模型 {esc(state.get('model_version', ''))} · 申万农林牧渔指数 · 生成于 {esc(state.get('generated_at', ''))}</div>
 </div>
 {diag_html}
+{degraded_banner}
 
 {signal_cards}
 
@@ -207,7 +218,7 @@ ul{{font-size:13px;line-height:1.8}} .warn{{background:#fff8e1;border-left:4px s
 <tr><th>7 天最短持有</th><td>测试段违规 {te.get('min_hold_violations', 0)} 次（强制 ≥7 自然日，规避 1.5% 惩罚赎回费）</td></tr>
 <tr><th>反过拟合检验</th><td>Reality Check p={ao.get('reality_check', {}).get('rc_p_value')}；DSR={ao.get('dsr', {}).get('dsr')}；PBO={ao.get('pbo')}</td></tr>
 </table>
-<div class="warn">⚠️ 诚实披露：测试段在 V1.0/V1.1/V1.2 三个版本各评估过一次（共 3 次），上表测试段统计量存在乐观偏差；Reality Check 与 DSR 未达显著，策略价值主张是「周期状态识别 + 赔率改善 + 回撤收缩」，<b>不承诺收益率</b>。真实基准以实盘与月度审计为准。</div>
+<div class="warn">⚠️ 诚实披露：测试段累计使用 {esc(peek_count)} 次（{esc(peek_note)}），上表测试段统计量存在乐观偏差；Reality Check 与 DSR/PBO 未达显著{('，且当前处于 degraded=true 降级运行状态' if is_degraded else '')}，策略定位仅为「未验证的周期状态监控器」，<b>不承诺收益率</b>。真实基准以实盘与月度审计为准。</div>
 
 <h2>近期已落库信号（SQLite{' · 可能早于本次运行' if abnormal else ''}）</h2>
 {table_html([{k: r[k] for k in ('date', 'alert_level', 'action', 'price', 'cycle_score', 'hog_phase', 'streak_days')} for r in hist_rows],

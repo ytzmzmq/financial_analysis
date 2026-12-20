@@ -551,6 +551,7 @@ def distance_to_trigger(df: pd.DataFrame, med_w: pd.Series,
                    if not triggered_s3 and not np.isnan(trigger_s3) else np.nan)
     result["S3"] = {
         "name": "新低背离(S3)", "triggered": triggered_s3,
+        "is_price_distance": True,
         "current": curr_price, "trigger_price": trigger_s3, "pct_away": pct_away_s3,
     }
 
@@ -564,31 +565,36 @@ def distance_to_trigger(df: pd.DataFrame, med_w: pd.Series,
                    if not triggered_v1 and not np.isnan(trigger_v1) else np.nan)
     result["V1"] = {
         "name": "估值冰点(V1)", "triggered": triggered_v1,
+        "is_price_distance": True,
         "current": curr_price, "trigger_price": trigger_v1, "pct_away": pct_away_v1,
     }
 
-    # V5.2 额外因子
+    # V5.2 额外因子（非价格水位，记录指标值与阈值差，避免被当作价格百分比参与警报或画图）
     if config is not None and "L1_rsi_30" in config.get("factors", {}):
         rsi_val = float(latest.get('rsi', 50))
-        rsi_gap = 30 - rsi_val  # 正数=离触发还差多少
+        rsi_gap = 30.0 - rsi_val  # 负数=高于阈值尚未触发，正数=已低于30
         result["L1"] = {
             "name": "RSI超卖(L1)", "triggered": rsi_val < 30,
-            "current": rsi_val, "trigger_price": 30.0, "pct_away": rsi_gap,
+            "is_price_distance": False,
+            "current": rsi_val, "trigger_price": None, "pct_away": None,
+            "threshold": 30.0, "gap": rsi_gap,
         }
 
     if config is not None and "M1_skew_neg" in config.get("factors", {}):
         skew_val = float(latest.get('skew_13w', 0))
-        skew_gap = -1.5 - skew_val  # 负值=已触发，正值=还差多少
+        skew_gap = -1.5 - skew_val  # 负数=高于阈值尚未触发，正数=已低于-1.5
         result["M1"] = {
             "name": "偏度异常(M1)", "triggered": skew_val < -1.5,
-            "current": skew_val, "trigger_price": -1.5, "pct_away": skew_gap,
+            "is_price_distance": False,
+            "current": skew_val, "trigger_price": None, "pct_away": None,
+            "threshold": -1.5, "gap": skew_gap,
         }
 
     return result
 
 
 def alert_level(df: pd.DataFrame, prev_score: float | None = None,
-                config: dict = None) -> dict:
+                config: dict = None, margin_w: pd.Series = None) -> dict:
     """
     智能报警级别。
 
@@ -596,7 +602,7 @@ def alert_level(df: pd.DataFrame, prev_score: float | None = None,
     传入 V5.2 config 时按 signal_tier 判定:
       strong_armed / standard_armed → red
       weak_armed → yellow
-      hold → 按距离触发水位判断 silent / yellow
+      hold → 仅按价格水位型因子(S3/V1)的百分比距离判断 silent / yellow
     """
     latest = df.iloc[-1]
     curr_score = float(latest['score'])
@@ -616,10 +622,12 @@ def alert_level(df: pd.DataFrame, prev_score: float | None = None,
         elif tier == "weak_armed":
             return {"level": "yellow",
                     "message": f"Weak Armed (Score {curr_score}, 仅S3+V1)，边际信号，谨慎操作。"}
-        # tier == "hold": 检查距离触发水位
-        dist = distance_to_trigger(df, df['price'], config=config)
+        # tier == "hold": 仅检查价格水位型因子(S3/V1)的百分比距离，不把 RSI/偏度原始差值当成 %
+        dist = distance_to_trigger(df, df['price'], margin_w=margin_w, config=config)
         min_away = 999
         for key, dt in dist.items():
+            if not dt.get("is_price_distance", key in ("S3", "V1")):
+                continue
             pct = dt.get("pct_away")
             if not dt["triggered"] and pct is not None and not np.isnan(pct):
                 if abs(pct) < min_away:
@@ -630,7 +638,7 @@ def alert_level(df: pd.DataFrame, prev_score: float | None = None,
         return {"level": "silent", "message": "常态区间。"}
 
     # V5.1 逻辑（默认）
-    dist = distance_to_trigger(df, df['price'])
+    dist = distance_to_trigger(df, df['price'], margin_w=margin_w)
 
     if curr_score >= 3.5 and prev_score < 3.5:
         return {"level": "red",

@@ -5,7 +5,7 @@
 - 所有返回的 DataFrame 均以 ``date``（datetime64）为索引、列名小写英文。
 - 月度宏观数据按"可得日"对齐（当月值在次月 15 日后才可用），杜绝前视。
 - 周频生猪价格按报告日对齐（asof），同样不前视。
-- 缓存位于 agriculture/data/raw/cache/*.csv（不入库）；CI 无缓存时直接在线拉取。
+- 缓存位于 agriculture/data/raw/cache/*.csv（已入库作离线研究与回测底稿；实时入口传 allow_stale_fallback=False，禁止静默回退旧缓存）。
 """
 from __future__ import annotations
 

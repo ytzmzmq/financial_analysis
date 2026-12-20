@@ -264,5 +264,160 @@ class ParserPriorityTests(unittest.TestCase):
             self.assertEqual(fields["alert"], "error")
 
 
+class AlertAndDbBugfixTests(unittest.TestCase):
+    def test_v52_alert_level_ignores_non_price_skew_and_rsi_gaps(self):
+        from src.models.rule_registry import MODEL_CONFIGS
+        from src.models.turning_points import alert_level, distance_to_trigger
+
+        idx = pd.date_range("2025-01-03", periods=60, freq="W-FRI")
+        # 价格远高于 15% 分位（最后 1 周在区间高位），但 M1 偏度=-0.55（距 -1.5 仅 0.95）、
+        # L1 RSI=31.0（距 30 仅 1.0）。旧代码把 0.95/1.0 当作 <=2.5% 误报 yellow。
+        prices = pd.Series([7000.0 + i * 20.0 for i in range(60)], index=idx)
+        df = pd.DataFrame({
+            "price": prices,
+            "score": 0.0,
+            "signal_tier": "hold",
+            "n_factors": 0,
+            "rule_S3": 0,
+            "rule_V1": 0,
+            "rsi": 31.0,
+            "skew_13w": -0.55,
+        }, index=idx)
+        cfg = MODEL_CONFIGS["V5.2"]
+
+        dist = distance_to_trigger(df, prices, config=cfg)
+        self.assertTrue(dist["S3"]["is_price_distance"])
+        self.assertTrue(dist["V1"]["is_price_distance"])
+        self.assertFalse(dist["L1"]["is_price_distance"])
+        self.assertFalse(dist["M1"]["is_price_distance"])
+        self.assertIsNone(dist["L1"]["trigger_price"])
+        self.assertIsNone(dist["M1"]["trigger_price"])
+
+        res = alert_level(df, prev_score=0.0, config=cfg)
+        self.assertEqual(res["level"], "silent")
+
+        # 若 V1 触发价就在当前价下方 1% 以内，应正常触发 yellow
+        v1_q = prices.tail(260).quantile(0.15)
+        df_near = df.copy()
+        df_near.iloc[-1, df_near.columns.get_loc("price")] = v1_q * 1.01
+        res_near = alert_level(df_near, prev_score=0.0, config=cfg)
+        self.assertEqual(res_near["level"], "yellow")
+
+    def test_db_ensure_column_no_double_quoted_defaults(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "clean_defaults.db"
+            with patch.object(med_db, "DB_PATH", db_path):
+                conn = med_db._get_conn()
+                try:
+                    info = {r[1]: r[4] for r in conn.execute("PRAGMA table_info(signals)")}
+                finally:
+                    conn.close()
+            self.assertEqual(info["model_version"], "'V5.1'")
+            self.assertEqual(info["signal_tier"], "''")
+            self.assertEqual(info["factor_snapshot"], "'{}'")
+
+    def test_serverchan_checks_json_business_code(self):
+        import io
+        from agriculture.app import notify_combined
+        from app import notify as med_notify
+
+        class _Resp:
+            def __init__(self, payload: bytes):
+                self._bio = io.BytesIO(payload)
+
+            def read(self):
+                return self._bio.read()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        for mod in (notify_combined, med_notify):
+            with patch("urllib.request.urlopen", return_value=_Resp(b'{"code": 40001, "message": "quota"}')):
+                self.assertFalse(mod.push_serverchan("t", "c", "fake-key"))
+            with patch("urllib.request.urlopen", return_value=_Resp(b'{"code": 0, "message": ""}')):
+                self.assertTrue(mod.push_serverchan("t", "c", "fake-key"))
+
+
+class PortfolioAndRulesTests(unittest.TestCase):
+    def test_analyze_portfolio_weights_drift_and_risk_contrib(self):
+        from app.portfolio_tracker import analyze_portfolio
+
+        idx = pd.date_range("2025-01-02", periods=60, freq="B")
+        # 构造高波权益 + 短债 + 中长纯债，验证权重、偏离、方差贡献与债基护栏
+        eq_nav = pd.Series([1.0 + 0.02 * ((-1) ** i) + i * 0.001 for i in range(60)], index=idx)
+        sb_nav = pd.Series([1.0 + i * 0.0001 for i in range(60)], index=idx)
+        lb_nav = pd.Series([1.05] * 30 + [1.03] * 30, index=idx)  # 回撤约 -1.9%
+        cfg = {
+            "target_allocation": {
+                "equity": 0.30, "bond": 0.70, "rebalance_band": 0.05,
+                "min_short_bond_share_of_bond": 0.40,
+            },
+            "holdings": [
+                {"code": "111111", "name": "示例权益C", "amount_cny": 4000.0, "asset_group": "equity", "sub_class": "equity_dividend_lowvol"},
+                {"code": "222222", "name": "示例中短债C", "amount_cny": 3000.0, "asset_group": "bond", "sub_class": "bond_short_medium"},
+                {"code": "333333", "name": "示例稳健债C", "amount_cny": 3000.0, "asset_group": "bond", "sub_class": "bond_medium_long"},
+            ],
+        }
+        state = analyze_portfolio(
+            cfg,
+            {"111111": eq_nav, "222222": sb_nav, "333333": lb_nav},
+            macro={"cn10y": 1.5, "cn10y_chg_20d_bp": 25.0},
+        )
+        self.assertEqual(state["total_amount_cny"], 10000.0)
+        self.assertEqual(state["drifts"]["equity"]["actual_pct"], 40.0)
+        self.assertTrue(state["drifts"]["equity"]["breach"])
+        self.assertGreater(state["risk_contribution_pct"]["111111"], 95.0)
+        self.assertEqual(state["bond_guardrail"]["short_bond_share_pct"], 50.0)
+        self.assertLess(state["bond_guardrail"]["worst_long_bond_dd_1y_pct"], -1.0)
+
+    def test_rules_engine_real_holding_isolation_and_bond_guardrail(self):
+        import json
+        from app.rules_engine import render_rules_section
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir(parents=True)
+            (root / "data" / "processed").mkdir(parents=True)
+            (root / "config" / "personal_rules.json").write_text(
+                (ROOT / "config" / "personal_rules.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            # 无本地持仓文件（模拟云端 CI）：P1/P2 应安全降级，A1/M3 跳过
+            ci_text = render_rules_section(root)
+            self.assertIn("仅本地生效", ci_text)
+            self.assertIn("未配置本地实盘持仓", ci_text)
+
+            # 有本地持仓文件且农业/医药均空仓，同时触发 P1 再平衡与 P2 债基双层护栏
+            (root / "data" / "processed" / "portfolio_state.json").write_text(json.dumps({
+                "total_amount_cny": 10000.0,
+                "drifts": {
+                    "equity": {"actual_pct": 36.5, "target_pct": 30.0, "drift_pp": 6.5, "breach": True},
+                    "bond": {"actual_pct": 63.5, "target_pct": 70.0, "drift_pp": -6.5, "breach": True},
+                },
+                "bond_guardrail": {
+                    "short_bond_share_pct": 35.0,
+                    "min_short_bond_share_pct": 40.0,
+                    "worst_long_bond_dd_1y_pct": -1.45,
+                },
+                "sector_positions": {
+                    "agriculture": {"held": False, "amount_cny": 0.0},
+                    "medical": {"held": False, "amount_cny": 0.0},
+                },
+                "macro": {"cn10y": 1.85, "cn10y_chg_20d_bp": 24.0},
+            }, ensure_ascii=False), encoding="utf-8")
+
+            local_text = render_rules_section(root)
+            self.assertIn("A1 分批止盈(农业):当前未持有，不适用", local_text)
+            self.assertIn("M3 分批止盈(医药):当前未持有，不适用", local_text)
+            self.assertIn("✅ P1", local_text)
+            self.assertIn("✅ P2", local_text)
+            self.assertIn("利率冲击", local_text)
+            self.assertIn("勿恐慌赎回", local_text)
+            self.assertIn("流动性缓冲偏低", local_text)
+
+
 if __name__ == "__main__":
     unittest.main()

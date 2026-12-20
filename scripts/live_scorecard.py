@@ -16,8 +16,10 @@ import csv
 import io
 import sqlite3
 import sys
-from datetime import date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+BEIJING = timezone(timedelta(hours=8))
 
 REPO = Path(__file__).resolve().parent.parent
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
@@ -37,7 +39,7 @@ def rows(db: Path, sql: str) -> list[tuple]:
 
 
 def main() -> int:
-    today = date.today().isoformat()
+    today = datetime.now(BEIJING).date().isoformat()
 
     # ── 农业:实盘行 + 全库价格序列(算 T+1 收益与信号后最大浮亏) ──
     agri_all = rows(AGRI_DB, "SELECT date, price, holding FROM signals ORDER BY date")
@@ -108,7 +110,7 @@ def main() -> int:
     # ── 备忘录判据对照 ──
     lines = []
     lines.append(f"# Live Scorecard(生成 {today})\n")
-    lines.append("> 裁决依据见 `DECISION_MEMO_2027-04.md`;判据不满足就是不满则。\n")
+    lines.append("> 裁决依据见 `DECISION_MEMO_2027-04.md`;判据不满足就是不满足。\n")
     lines.append("## 农业实盘(自 %s,样本 %d 个交易日%s)\n" % (
         dates_live[0] if dates_live else "-", n_live,
         ",备忘录要求 ≥100" if n_live < 100 else ",已满足备忘录样本要求"))

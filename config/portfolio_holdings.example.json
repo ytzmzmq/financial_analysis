@@ -1,0 +1,55 @@
+{
+  "_说明": "个人持仓配置模板（脱敏示例）。请复制本文件为 config/portfolio_holdings.json（已被 .gitignore 忽略，仅保留本地）并填入自己的真实基金代码与金额。",
+  "currency": "CNY",
+  "target_allocation": {
+    "equity": 0.30,
+    "bond": 0.70,
+    "rebalance_band": 0.05,
+    "min_short_bond_share_of_bond": 0.40
+  },
+  "sector_positions": {
+    "agriculture": {
+      "held": false,
+      "amount_cny": 0.0,
+      "buy_date": null,
+      "cost_price": null,
+      "peak_price": null
+    },
+    "medical": {
+      "held": false,
+      "amount_cny": 0.0,
+      "buy_date": null,
+      "cost_price": null,
+      "peak_price": null
+    }
+  },
+  "holdings": [
+    {
+      "code": "111111",
+      "name": "示例红利低波联接C",
+      "amount_cny": 3000.0,
+      "asset_group": "equity",
+      "sub_class": "equity_dividend_lowvol",
+      "role": "低波防守权益底仓",
+      "min_hold_days": 7
+    },
+    {
+      "code": "222222",
+      "name": "示例中短债C",
+      "amount_cny": 3500.0,
+      "asset_group": "bond",
+      "sub_class": "bond_short_medium",
+      "role": "短久期固收流动性底仓",
+      "min_hold_days": 7
+    },
+    {
+      "code": "333333",
+      "name": "示例稳健纯债C",
+      "amount_cny": 3500.0,
+      "asset_group": "bond",
+      "sub_class": "bond_medium_long",
+      "role": "稳健纯债收益底仓",
+      "min_hold_days": 7
+    }
+  ]
+}

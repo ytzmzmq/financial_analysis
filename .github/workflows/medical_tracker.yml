@@ -106,7 +106,10 @@ jobs:
       - name: Generate dashboard
         if: needs.preflight.outputs.medical_run == 'true'
         timeout-minutes: 5
-        run: timeout 300 python app/dashboard.py || true
+        run: |
+          if ! timeout 300 python app/dashboard.py; then
+            echo "::warning::医药看板生成失败（dashboard.html 未更新）"
+          fi
 
       # ── 农业板块子项目（共享同一次运行与推送；医药代码零改动） ──
       - name: Run agri monitor
@@ -133,7 +136,10 @@ jobs:
       - name: Generate agri dashboard
         if: needs.preflight.outputs.agri_run == 'true'
         timeout-minutes: 5
-        run: timeout 300 python agriculture/app/dashboard_agri.py || true
+        run: |
+          if ! timeout 300 python agriculture/app/dashboard_agri.py; then
+            echo "::warning::农业看板生成失败（dashboard_agri.html 未更新）"
+          fi
 
       - name: Commit
         id: commit_save
@@ -212,7 +218,7 @@ jobs:
               await github.rest.issues.create({
                 owner: context.repo.owner, repo: context.repo.repo,
                 title: `农业信号! Score=${{ steps.agri_parsed.outputs.score }} (${new Date().toISOString().split('T')[0]})`,
-                body: '```\n' + out + '\n```\n\nV1.2 周期主导：cycle_score 迟滞门 + 恐慌加速',
+                body: '```\n' + out + '\n```\n\nV1.3 周期主导（单边 HP，degraded）：cycle_score 迟滞门 + 恐慌加速（实证死路径）',
                 labels: ['agri-alert','alert']
               });
             }

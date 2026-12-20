@@ -50,7 +50,16 @@ def push_serverchan(title: str, content: str, push_key: str = None) -> bool:
         url = f"https://sctapi.ftqq.com/{key}.send"
         data = json.dumps({"title": title, "desp": content}).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=10)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            print(f"  [ServerChan] Failed: non-JSON response: {raw[:200]}")
+            return False
+        if body.get("code") != 0:
+            print(f"  [ServerChan] Failed: code={body.get('code')} msg={body.get('message') or body.get('info')}")
+            return False
         return True
     except Exception as e:
         print(f"  [ServerChan] Failed: {e}")
@@ -64,7 +73,16 @@ def push_pushdeer(title: str, content: str, push_key: str = None) -> bool:
         return False
     try:
         url = f"https://api2.pushdeer.com/message/push?pushkey={key}&text={urllib.parse.quote(title)}&desp={urllib.parse.quote(content)}"
-        urllib.request.urlopen(url, timeout=10)
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            print(f"  [PushDeer] Failed: non-JSON response: {raw[:200]}")
+            return False
+        if body.get("code") != 0:
+            print(f"  [PushDeer] Failed: code={body.get('code')} msg={body.get('error') or body.get('message')}")
+            return False
         return True
     except Exception as e:
         print(f"  [PushDeer] Failed: {e}")
@@ -182,12 +200,19 @@ def run(dry_run: bool = False, test_push: bool = False):
     for key, d in sig["distance_to_trigger"].items():
         if d["triggered"]:
             lines.append(f"{d['name']}: 已触发")
-        elif d.get("trigger_price") is not None and not math.isnan(d["trigger_price"]):
-            pct = d.get("pct_away", float("nan"))
-            if pct is not None and not math.isnan(pct):
-                lines.append(f"{d['name']}: 触发价 {d['trigger_price']:.0f} (距当前 {pct:+.1f}%)")
-            else:
-                lines.append(f"{d['name']}: 触发价 {d['trigger_price']:.0f}")
+        elif d.get("is_price_distance", key in ("S3", "V1")):
+            tp = d.get("trigger_price")
+            if tp is not None and not math.isnan(tp):
+                pct = d.get("pct_away", float("nan"))
+                if pct is not None and not math.isnan(pct):
+                    lines.append(f"{d['name']}: 触发价 {tp:.0f} (距当前 {pct:+.1f}%)")
+                else:
+                    lines.append(f"{d['name']}: 触发价 {tp:.0f}")
+        else:
+            curr = d.get("current")
+            th = d.get("threshold")
+            if curr is not None and th is not None and not math.isnan(curr):
+                lines.append(f"{d['name']}: 当前 {curr:.2f} (阈值 < {th:g})")
 
     # 历史 Armed 信号表现
     hp = sig.get("hist_perf", {})
