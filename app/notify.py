@@ -196,6 +196,12 @@ def run(dry_run: bool = False, test_push: bool = False):
         lines.insert(4, f"环境: {rg.get('emoji', '')} {rg['label']}")
 
     lines.append("")
+    lines.append("--- 因子状态 ---")
+    for r in sig.get("rules_status", []):
+        mark = "✅" if r["triggered"] else "⬜"
+        lines.append(f"{mark} {r['name']}: {r['value']} (阈值: {r['threshold']})")
+
+    lines.append("")
     lines.append("--- 距离触发 ---")
     for key, d in sig["distance_to_trigger"].items():
         if d["triggered"]:
@@ -245,6 +251,8 @@ def run(dry_run: bool = False, test_push: bool = False):
 
     print(f"  [{level.upper()}] {alert['message']}")
     print(f"  推送标题: {title}")
+    # 始终将结构化摘要打印到 stdout（供 CI output.txt 与合并微信推送读取）
+    print(content)
 
     if not dry_run:
         sent = push(title, content)
@@ -254,7 +262,6 @@ def run(dry_run: bool = False, test_push: bool = False):
             print("  未配置推送渠道 (桌面通知需要 plyer, 远程推送需设置 PUSH_KEY 等环境变量)")
     else:
         print("  [dry-run] 跳过推送")
-        print(content)
 
 
 if __name__ == "__main__":

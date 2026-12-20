@@ -218,16 +218,29 @@ def main() -> int:
         print(f"[ERROR] Score: 0 | 农业 {today.date()} 信号保存失败，未更新实盘（{type(e).__name__}）")
         return 1
 
+    val_pct_5y = float((daily["close"].tail(1250) <= close_today).mean() * 100.0)
+    degraded_tag = "degraded,非个人持仓" if cfg.get("degraded") else "模型模拟"
+    cond_cn = {
+        "vol_high": "波动率",
+        "amount_high": "成交额",
+        "resid_solo": "独跌/跟跌",
+        "market_bull": "大盘趋势",
+        "hog_phase": "猪周期",
+        "sentiment_high": "市场情绪",
+        "val_low": "估值分位",
+    }
+
     print(f"[{alert}] Score: {int(round(panic_today))} | 农业 {cfg['version']} {today.date()}")
-    print(f"价格 {close_today:.0f} | 周期 {cycle_phase}({cycle_score:+.2f}) | 猪周期 {hog_phase} | "
+    print(f"价格 {close_today:.0f} (5年分位 {val_pct_5y:.1f}%) | 周期 {cycle_phase}({cycle_score:+.2f}) | 猪周期 {hog_phase} | "
           f"收缩概率 {recession:.0%}")
-    print(f"持仓 {'是（已 ' + str(hold_days) + ' 天）' if holding else '否'} | 今日建议: {event}")
+    print(f"模型模拟持仓 {'是（已 ' + str(hold_days) + ' 天）' if holding else '否'}（{degraded_tag}） | 今日建议: {event}")
     print(f"连跌 {streak_today} 天 | P(明日涨|k)={p_up if p_up is not None else '—'} | "
           f"恐慌分 {panic_today:.0f}（买入加速线 {sig_cfg['panic_threshold']}）")
-    if card:
-        parts = [f"{k}:{v['state']}(P涨{v['p_up']:.0%},20日中位{v['fwd20_med']:+.1%})"
-                 for k, v in card["conditions"].items()]
-        print("L-B2 参考卡: " + " | ".join(parts) if parts else "L-B2 参考卡: 当前无连跌")
+    if card and card.get("conditions"):
+        print("L-B2 连跌参考卡:")
+        for k, v in card["conditions"].items():
+            label = cond_cn.get(k, k)
+            print(f"  - {label}({v['state']}): 次日涨 {v['p_up']:.0%}, 20日中位 {v['fwd20_med']:+.1%}")
     print(f"警报级别: {alert.upper()} | 数据截至 {today.date()} | 保存结果 {save_outcome}")
 
     # 供 dashboard 使用的最新状态

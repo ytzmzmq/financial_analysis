@@ -15,8 +15,8 @@ elif re.search(r'\[WARN\]', text):
 else:
     alert = "unknown"
 
-# 解析 score
-m = re.search(r'Score:\s*(\d+)', text)
+# 解析 score（兼容 Score: 2.0/9.5、Score: 2、Score=2.0）
+m = re.search(r'Score[:=]\s*(\d+(?:\.\d+)?)', text)
 score = m.group(1) if m else "0"
 
 # 输出给 GitHub Actions

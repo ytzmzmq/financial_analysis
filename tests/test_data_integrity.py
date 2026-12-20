@@ -385,10 +385,11 @@ class PortfolioAndRulesTests(unittest.TestCase):
                 (ROOT / "config" / "personal_rules.json").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
-            # 无本地持仓文件（模拟云端 CI）：P1/P2 应安全降级，A1/M3 跳过
+            # 无本地持仓文件（模拟云端 CI）：本地专属规则自动折叠为单行提示，不刷 6 行废话
             ci_text = render_rules_section(root)
-            self.assertIn("仅本地生效", ci_text)
-            self.assertIn("未配置本地实盘持仓", ci_text)
+            self.assertIn("云端推送已自动折叠", ci_text)
+            self.assertNotIn("A1 分批止盈(农业)", ci_text)
+            self.assertNotIn("P1 核心股债再平衡偏离", ci_text)
 
             # 有本地持仓文件且农业/医药均空仓，同时触发 P1 再平衡与 P2 债基双层护栏
             (root / "data" / "processed" / "portfolio_state.json").write_text(json.dumps({
@@ -417,6 +418,45 @@ class PortfolioAndRulesTests(unittest.TestCase):
             self.assertIn("利率冲击", local_text)
             self.assertIn("勿恐慌赎回", local_text)
             self.assertIn("流动性缓冲偏低", local_text)
+
+    def test_ci_parse_decimal_score_and_notify_format_strips_noise(self):
+        from agriculture.app import notify_combined
+
+        with tempfile.TemporaryDirectory() as td:
+            sample = (
+                "[2026-12-18 周五 06:46:28] 运行监控...\n"
+                "[AKShare] SW实时(追加): 801150=7200.47 (2026-12-18)\n"
+                "  [SILENT] 常态区间。\n"
+                "  推送标题: ⚪ 医药板块常态区间 [Hold] (Score=2.0)\n"
+                "日期: 2026-12-18\n"
+                "指数: 7200\n"
+                "Score: 2.0/9.5  (1个因子触发)\n"
+                "--- 因子状态 ---\n"
+                "✅ V1:估值冰点(2.0分): 14% (阈值: < 15%分位)\n"
+                "  推送已发送\n"
+            )
+            Path(td, "output.txt").write_text(sample, encoding="utf-8")
+            completed = subprocess.run(
+                [sys.executable, str(ROOT / "app" / "ci_parse.py")],
+                cwd=td, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+            )
+            self.assertEqual(completed.returncode, 0)
+            fields = dict(line.split("=", 1) for line in
+                          Path(td, "alert_result.txt").read_text(encoding="utf-8").splitlines())
+            self.assertEqual(fields["alert"], "silent")
+            self.assertEqual(fields["score"], "2.0")
+
+            old_cwd = Path.cwd()
+            try:
+                import os
+                os.chdir(td)
+                md = notify_combined.format_market_md("output.txt")
+            finally:
+                os.chdir(old_cwd)
+            self.assertNotIn("[AKShare]", md)
+            self.assertNotIn("推送已发送", md)
+            self.assertIn("**因子状态**", md)
+            self.assertIn("Score: 2.0/9.5", md)
 
 
 if __name__ == "__main__":

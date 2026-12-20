@@ -176,6 +176,7 @@ def render_rules_section(root: Path | None = None) -> str:
 
     lines = ["## 📋 你的规则(与模型独立,只认事实)"]
     triggered = []
+    hidden_local_ids = []
 
     for r in cfg.get("rules", []):
         rid, name, board, p = r["id"], r["name"], r.get("board", ""), r.get("params", {})
@@ -201,7 +202,8 @@ def render_rules_section(root: Path | None = None) -> str:
             held, gain, _ = _eval_position_gain_dd(pos, board_price.get(board))
             val = board_val_pct.get(board)
             if pos is None:
-                txt = "未配置本地实盘持仓，跳过"
+                hidden_local_ids.append(rid)
+                continue
             elif not held:
                 txt = "当前未持有，不适用"
             else:
@@ -225,7 +227,8 @@ def render_rules_section(root: Path | None = None) -> str:
             pos = _sector_holding(hcfg, port, board)
             held, _, dd = _eval_position_gain_dd(pos, board_price.get(board))
             if pos is None:
-                txt = "未配置本地实盘持仓，跳过"
+                hidden_local_ids.append(rid)
+                continue
             elif not held:
                 txt = "当前未持有，不适用"
             elif dd is not None and dd <= -p["drawdown_pct"] / 100.0:
@@ -282,11 +285,13 @@ def render_rules_section(root: Path | None = None) -> str:
                 else:
                     txt = f"未触发(权益 {eq['actual_pct']:.1f}% / 目标 {eq['target_pct']:.1f}%, 偏离 {eq['drift_pp']:+.1f}pp, 阈值 ±{band:.0f}pp)"
             else:
-                txt = "仅本地生效(未配置本地持仓文件)"
+                hidden_local_ids.append(rid)
+                continue
 
         elif rtype == "bond_rate_watch":
             if not port:
-                txt = "仅本地生效(运行 app/portfolio_tracker.py 获取债基与利率护栏)"
+                hidden_local_ids.append(rid)
+                continue
             else:
                 macro = port.get("macro") or {}
                 bg = port.get("bond_guardrail") or {}
@@ -333,6 +338,10 @@ def render_rules_section(root: Path | None = None) -> str:
 
         lines.append(f"- {mark} {rid} {name}:{txt}")
 
+    if hidden_local_ids:
+        lines.append(
+            f"- ℹ️ 本地持仓专属规则（{'/'.join(hidden_local_ids)}）仅在本机运行 `app/portfolio_tracker.py` 时显示，云端推送已自动折叠"
+        )
     lines.append("\n(规则参数在 `config/personal_rules.json`;个人持仓仅留本地;系统只提醒,不择时)")
     return "\n".join(lines)
 

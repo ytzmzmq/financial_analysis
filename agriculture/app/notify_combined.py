@@ -79,11 +79,41 @@ def read_fields(path: str) -> dict:
     )
 
 
-def read_text(path: str, limit: int = 2200) -> str:
+_NOISE_PREFIXES = (
+    "[AKShare]",
+    "推送标题:",
+    "推送已发送",
+    "未配置推送渠道",
+    "[dry-run]",
+    "[db]",
+)
+
+
+def format_market_md(path: str, limit: int = 2200) -> str:
+    """将 CLI 输出清洗为适合手机微信自动换行的 Markdown 列表（去掉开发调试杂讯）。"""
     p = Path.cwd() / path
     if not p.exists():
         return "（无输出）"
-    return p.read_text(encoding="utf-8", errors="replace")[:limit]
+    raw = p.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.endswith("运行监控..."):
+            continue
+        if any(s.startswith(pref) for pref in _NOISE_PREFIXES):
+            continue
+        if s.startswith("警报级别:") and "保存结果" in s:
+            continue
+        if s.startswith("--- ") and s.endswith(" ---"):
+            out.append(f"\n**{s.strip('- ').strip()}**")
+        elif s.startswith("- "):
+            out.append(f"  {s}")
+        else:
+            out.append(f"- {s}")
+    text = "\n".join(out) if out else raw.strip()
+    return text[:limit]
 
 
 def main() -> int:
@@ -112,16 +142,16 @@ def main() -> int:
         title_bits.append(f"农业:{agri_alert}")
     title = " ".join(title_bits) + (f"｜{agri_summary[:24]}" if include_agri and agri_summary else "")
 
-    desp_parts = [f"# 每日板块信号（合并推送）", rules_section]
+    desp_parts = ["# 每日板块信号", rules_section]
     if include_med:
         desp_parts.append(
             f"## 💊 医药生物 {ALERT_TEXT.get(med_alert, med_alert)}（Score {med.get('score', '0')}）\n\n"
-            f"```\n{read_text('output.txt')}\n```"
+            f"{format_market_md('output.txt')}"
         )
     if include_agri:
         desp_parts.append(
             f"## 🌾 农业 {ALERT_TEXT.get(agri_alert, agri_alert)}（恐慌分 {agri.get('score', '0')}）\n\n"
-            f"{agri_summary}\n\n```\n{read_text('output_agri.txt')}\n```"
+            f"{format_market_md('output_agri.txt')}"
         )
     desp_parts.append(
         f"[🌾 农业看板]({BASE_URL}/dashboard_agri.html)｜"
