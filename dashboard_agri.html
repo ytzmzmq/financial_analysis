@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>农业板块周期监控 · 无数据 · 数据异常</title>
+<style>
+body{font-family:"Microsoft YaHei",system-ui,sans-serif;margin:0;background:#f4f6f8;color:#2c3e50}
+.wrap{max-width:920px;margin:0 auto;padding:16px}
+.banner{border-radius:10px;padding:14px 18px;color:#fff;margin-bottom:14px}
+.banner h1{margin:0;font-size:20px} .banner .sub{opacity:.9;font-size:13px;margin-top:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:14px}
+.card{background:#fff;border-radius:10px;padding:12px 14px;border:1px solid #eceff1}
+.card .k{font-size:12px;color:#7f8c8d} .card .v{font-size:19px;font-weight:600;margin-top:2px}
+.card .s{font-size:12px;color:#95a5a6;margin-top:2px}
+h2{font-size:15px;margin:18px 0 8px}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;font-size:13px}
+th,td{padding:6px 10px;border-bottom:1px solid #f0f2f4;text-align:left}
+th{background:#f8f9fa;color:#5a6a7a;font-weight:600}
+.note{font-size:12px;color:#7f8c8d;line-height:1.7}
+ul{font-size:13px;line-height:1.8} .warn{background:#fff8e1;border-left:4px solid #d4a017;padding:8px 12px;border-radius:6px;font-size:12.5px}
+.diag{background:#fff1f0;border-left:4px solid #c0392b;padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.7;margin-bottom:14px}
+</style></head><body><div class="wrap">
+
+<div class="banner" style="background:#c0392b">
+<h1>农业板块周期监控 · 数据异常 · 未发布实盘信号（ERROR）</h1>
+<div class="sub">数据截至 无数据 · 模型 V1.3 · 申万农林牧渔指数 · 生成于 2026-12-25T22:21:14+08:00</div>
+</div>
+<div class="diag"><b>本次未发布实盘信号。</b> 原因：实时数据拉取失败（禁止旧缓存回退）: RuntimeError: fut_C0 在线拉取失败，拒绝静默使用截至 2026-12-24 的旧缓存: ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+Traceback (most recent call last):
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+               ^^^^^^^^^^^^^^^^^^^
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/urllib3/connectionpool.py", line 540, in _make_request
+    response = conn.getresponse()
+               ^^^^^^^^^^^^^^^^^^
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/urllib3/connection.py", line 664, in getresponse
+    httplib_response = super().getresponse()
+                       ^^^^^^^^^^^^^^^^^^^^^
+http.client.RemoteDisconnected: Remote end closed connection without response
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/requests/adapters.py", line 696, in send
+    resp = conn.urlopen(
+           ^^^^^^^^^^^^^
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/urllib3/connectionpool.py", line 837, in urlopen
+    retries = retries.increment(
+              ^^^^^^^^^^^^^^^^^^
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/urllib3/util/retry.py", line 519, in increment
+    raise reraise(type(error), error, _stacktrace)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+urllib3.exceptions.ProtocolError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/runner/work/financial_analysis/financial_analysis/agriculture/src/data_fetcher/akshare_source.py", line 102, in _fetch
+    df = fn(**kwargs)
+         ^^^^^^^^^^^^
+  File "/home/runner/work/financial_analysis/financial_analysis/agriculture/src/data_fetcher/akshare_source.py", line 143, in fetch_futures_main
+    raw = ak.futures_main_sina(symbol=symbol, start_date=start, end_date=end)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/site-packages/akshare/futures_derivative/futures_index_sina.py", line 123, in futures_main_sina
+    r = requests.get(url)
+        ^^^^^^^^^^^^^^^^^
+requests.exceptions.ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/runner/work/financial_analysis/financial_analysis/agriculture/app/tracker_agri.py", line 91, in main
+    data = load_core_data(use_cache_days=None, allow_stale_fallback=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/financial_analysis/financial_analysis/agriculture/src/data_fetcher/akshare_source.py", line 273, in load_core_data
+    "corn": fetch(f"fut_{FUT_CORN}", fetch_futures_main, symbol=FUT_CORN),
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/financial_analysis/financial_analysis/agriculture/src/data_fetcher/akshare_source.py", line 259, in fetch
+    return _fetch(
+           ^^^^^^^
+RuntimeError: fut_C0 在线拉取失败，拒绝静默使用截至 2026-12-24 的旧缓存: ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+<br>数据截至：无数据 ｜ 预期至少到：2026-12-25</div>
+
+
+<div class="warn"><b>本次运行没有可用的新信号快照。</b> 下方仅保留历史数据库与冻结模型档案，不能作为今日建议。</div>
+
+<h2>连跌买入参考卡（L-B2 · 基本面条件化）</h2>
+<p class="note">本次运行无有效信号，连跌参考卡不适用。</p>
+<p class="note">机制（文献综述 §10）：高量/跟跌/高波动/大盘强势下的连跌属流动性冲击，倾向反弹；独跌/缩量/猪价利空中途的基本面型连跌倾向惯性。短尺度看流动性条件，半年尺度看估值、情绪与猪周期相位。</p>
+
+<h2>近 600 个交易日</h2>
+<p>暂无历史数据</p>
+
+<h2>策略 vs 指数 · 累计净值（近 600 个交易日，含费用与 7 天约束）</h2>
+<p>暂无净值数据</p>
+<p class="note">策略净值含申购 0.15%/赎回 0.5% 费用与 T+1 执行；虚线为归一基准 1.0。曲线展示的是历史回放（冻结模型对全历史的回溯），非实盘承诺。</p>
+
+<h2>连跌频率（训练段 2005-2021 冻结）</h2>
+<table><thead><tr><th>连跌≥n 天</th><th>年均发生次数</th><th>继续下跌概率</th></tr></thead><tbody><tr><td>1</td><td>56.76</td><td>0.504</td></tr><tr><td>2</td><td>27.77</td><td>0.518</td></tr><tr><td>3</td><td>13.86</td><td>0.536</td></tr><tr><td>4</td><td>7.45</td><td>0.534</td></tr><tr><td>5</td><td>3.59</td><td>0.58</td></tr><tr><td>6</td><td>2.05</td><td>0.587</td></tr><tr><td>7</td><td>1.23</td><td>0.0</td></tr></tbody></table>
+<p class="note">读法示例：连跌 5 天每年约出现 3.59 次；连跌 n 天后次日继续下跌概率见马尔可夫表。</p>
+
+<h2>马尔可夫链 P(明日涨 | 已连跌 k)</h2>
+<table><thead><tr><th>k（已连跌天数）</th><th>历史样本</th><th>P(明日涨)</th></tr></thead><tbody><tr><td>1</td><td>1249</td><td>0.511</td></tr><tr><td>2</td><td>611</td><td>0.501</td></tr><tr><td>3</td><td>305</td><td>0.462</td></tr><tr><td>4</td><td>164</td><td>0.518</td></tr><tr><td>5</td><td>79</td><td>0.43</td></tr><tr><td>6</td><td>45</td><td>0.4</td></tr><tr><td>7</td><td>27</td><td>0.407</td></tr></tbody></table>
+
+<h2>模型档案（VV1.3 · cycle_primary）</h2>
+<table>
+<tr><th>验证段（2016-2021）</th><td>年化 +1.3%，超额 +1.1%，回撤 -39.0%</td></tr>
+<tr><th>测试段（2022- 至今）</th><td>年化 -4.8% vs 指数 -8.0%（超额 +3.2%），回撤 -46.1% vs 指数 -46.1%</td></tr>
+<tr><th>半年目标达成率</th><td>绝对≥4% 或 超额≥3%：测试段 24%（滚动半年窗口占比）</td></tr>
+<tr><th>7 天最短持有</th><td>测试段违规 0 次（强制 ≥7 自然日，规避 1.5% 惩罚赎回费）</td></tr>
+<tr><th>反过拟合检验</th><td>Reality Check p=0.557；DSR=0.5099；PBO=0.7284</td></tr>
+</table>
+<div class="warn">⚠️ 诚实披露：测试段累计使用 4 次（V1.0/V1.1/V1.2（HP 前视口径，作废不可比）各 1 次 + V1.3 单边口径 1 次；真实基准以实盘为准），上表测试段统计量存在乐观偏差；Reality Check 与 DSR/PBO 未达显著，且当前处于 degraded=true 降级运行状态，策略定位仅为「未验证的周期状态监控器」，<b>不承诺收益率</b>。真实基准以实盘与月度审计为准。</div>
+
+<h2>近期已落库信号（SQLite · 可能早于本次运行）</h2>
+<table><thead><tr><th>日期</th><th>警报</th><th>建议</th><th>收盘</th><th>CycleScore</th><th>猪相位</th><th>连跌</th></tr></thead><tbody><tr><td>2026-12-24</td><td>YELLOW</td><td>持有</td><td>2479.46</td><td>0.054</td><td>收缩</td><td>2</td></tr><tr><td>2026-12-23</td><td>YELLOW</td><td>持有</td><td>2499.45</td><td>0.054</td><td>收缩</td><td>1</td></tr><tr><td>2026-12-22</td><td>YELLOW</td><td>持有</td><td>2506.66</td><td>0.054</td><td>收缩</td><td>0</td></tr><tr><td>2026-12-21</td><td>YELLOW</td><td>持有</td><td>2503.1</td><td>0.054</td><td>收缩</td><td>5</td></tr><tr><td>2026-12-18</td><td>YELLOW</td><td>持有</td><td>2504.55</td><td>0.054</td><td>收缩</td><td>4</td></tr><tr><td>2026-12-17</td><td>YELLOW</td><td>持有</td><td>2522.97</td><td>0.054</td><td>收缩</td><td>3</td></tr><tr><td>2026-12-16</td><td>YELLOW</td><td>持有</td><td>2527.93</td><td>0.054</td><td>收缩</td><td>2</td></tr><tr><td>2026-12-15</td><td>YELLOW</td><td>持有</td><td>2567.81</td><td>0.054</td><td>收缩</td><td>1</td></tr><tr><td>2026-12-11</td><td>YELLOW</td><td>持有</td><td>2577.86</td><td>0.054</td><td>收缩</td><td>0</td></tr><tr><td>2026-12-10</td><td>YELLOW</td><td>持有</td><td>2562.24</td><td>0.054</td><td>收缩</td><td>0</td></tr><tr><td>2026-12-09</td><td>YELLOW</td><td>持有</td><td>2511.77</td><td>0.054</td><td>收缩</td><td>1</td></tr><tr><td>2026-12-07</td><td>YELLOW</td><td>持有</td><td>2480.6</td><td>0.054</td><td>收缩</td><td>0</td></tr><tr><td>2026-12-03</td><td>YELLOW</td><td>持有</td><td>2455.69</td><td>0.054</td><td>收缩</td><td>1</td></tr><tr><td>2026-12-02</td><td>YELLOW</td><td>持有</td><td>2461.85</td><td>0.054</td><td>收缩</td><td>0</td></tr><tr><td>2026-11-30</td><td>YELLOW</td><td>持有</td><td>2468.57</td><td>0.054</td><td>收缩</td><td>0</td></tr><tr><td>2026-11-27</td><td>YELLOW</td><td>持有</td><td>2450.15</td><td>-0.038</td><td>扩张</td><td>0</td></tr><tr><td>2026-11-26</td><td>YELLOW</td><td>持有</td><td>2437.68</td><td>-0.038</td><td>扩张</td><td>2</td></tr><tr><td>2026-11-25</td><td>YELLOW</td><td>持有</td><td>2456.96</td><td>-0.038</td><td>扩张</td><td>1</td></tr><tr><td>2026-11-23</td><td>YELLOW</td><td>持有</td><td>2499.78</td><td>-0.038</td><td>扩张</td><td>0</td></tr><tr><td>2026-11-20</td><td>YELLOW</td><td>持有</td><td>2459.88</td><td>-0.038</td><td>扩张</td><td>5</td></tr><tr><td>2026-11-19</td><td>YELLOW</td><td>持有</td><td>2468.77</td><td>-0.038</td><td>扩张</td><td>4</td></tr><tr><td>2026-11-18</td><td>YELLOW</td><td>持有</td><td>2520.11</td><td>-0.038</td><td>扩张</td><td>3</td></tr><tr><td>2026-11-17</td><td>YELLOW</td><td>持有</td><td>2542.15</td><td>-0.038</td><td>扩张</td><td>2</td></tr><tr><td>2026-11-16</td><td>YELLOW</td><td>持有</td><td>2569.13</td><td>-0.038</td><td>扩张</td><td>1</td></tr><tr><td>2026-11-13</td><td>YELLOW</td><td>持有</td><td>2576.99</td><td>-0.038</td><td>扩张</td><td>0</td></tr><tr><td>2026-11-12</td><td>YELLOW</td><td>持有</td><td>2556.29</td><td>-0.038</td><td>扩张</td><td>0</td></tr><tr><td>2026-11-11</td><td>YELLOW</td><td>持有</td><td>2544.87</td><td>-0.038</td><td>扩张</td><td>1</td></tr><tr><td>2026-11-10</td><td>YELLOW</td><td>持有</td><td>2567.4</td><td>-0.038</td><td>扩张</td><td>0</td></tr><tr><td>2026-11-09</td><td>YELLOW</td><td>持有</td><td>2566.02</td><td>-0.038</td><td>扩张</td><td>0</td></tr><tr><td>2026-11-06</td><td>YELLOW</td><td>持有</td><td>2564.24</td><td>-0.038</td><td>扩张</td><td>0</td></tr></tbody></table>
+
+<p class="note">数据源 AKShare（申万指数 / 新浪指数与期货 / 搜猪网-生猪指数 / 宏观月度，宏观按次月 15 日可得对齐防前视）。
+完整原理与使用手册见仓库 <a href="agriculture/REPORT.md">agriculture/REPORT.md</a>（GitHub 网页上直接点击）。
+本看板仅为研究工具，不构成投资建议。</p>
+</div></body></html>
